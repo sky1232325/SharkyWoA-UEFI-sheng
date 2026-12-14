@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
 """
-gen_boot_menu_font.py - Rasterize crisp anti-aliased Inter typography for
-Sharky Boot Menu (3048x2032 native Xiaomi Pad 6S Pro / sheng) into a compact
-per-row RLE-compressed C header (Include/SharkyBootMenuFont.h).
+gen_boot_menu_font.py - Rasterize crisp anti-aliased bilingual (Simplified Chinese
++ Latin/ASCII) typography for Sharky Boot Menu (3048x2032 native Xiaomi Pad 6S Pro
+/ sheng) into a compact per-row PackBits RLE C header (Include/SharkyBootMenuFont.h).
 
-Generates:
-  1. Pre-kerned Inter Display SemiBold title run ("Sharky Boot Menu").
-  2. Full printable ASCII 0x20..0x7E (95 glyphs) Inter Display Medium glyph
-     atlas + exact FreeType subpixel advances & kerning table so Sharky Boot
-     Menu can render ANY dynamically discovered OS title (Windows 11, HyperOS,
-     Ubuntu, Arch Linux, Fedora, systemd-boot entries, custom sharky-boot.cfg
-     labels, etc.) with zero hardcoded OS strings.
+Generates two native 1:1 optical-size atlases:
+  1. gSharkyFontLg (64px Semibold): Main header title & Hero OS card titles.
+  2. gSharkyFontSm (34px Medium):   Hardware telemetry pill, partition subtitles,
+                                    default badges, utility pills, countdown
+                                    banner, status feedback, and keycap legend.
+
+Both atlases store printable ASCII 0x20..0x7E at indices 0..94 (O(1) lookup)
+followed by sorted Unicode/CJK codepoints (O(log N) binary search), plus true
+FreeType ASCII pair kerning tables.
 """
 from __future__ import annotations
 
@@ -22,13 +24,34 @@ from PIL import Image, ImageDraw, ImageFont
 ASCII_FIRST = 0x20
 ASCII_LAST = 0x7E
 
+# Curated CJK + typography punctuation baked for native 1:1 crisp rendering
+LARGE_EXTRA_CHARS = (
+    "·—…→：（）"
+    "小米平板系统启动引导管理双器菜单"
+    "澎湃安卓桌面通用原厂"
+    "模式线刷关机重启默认切换"
+)
+
+SMALL_EXTRA_CHARS = (
+    LARGE_EXTRA_CHARS
+    + "自定义当前已选中"
+    + "内存存储空间分区硬件检测自适应"
+    + "秒后自动按任意键取消倒计时"
+    + "暂停请选择要进入的项"
+    + "将设为保存配置成功失败未找到"
+    + "音量方向电源回车确认数字直选语言"
+    + "正在进入恢复"
+)
+
+
+def unique_sorted_codepoints(extra: str) -> list[int]:
+    cps = list(range(ASCII_FIRST, ASCII_LAST + 1))
+    extras = sorted({ord(ch) for ch in extra if ord(ch) > ASCII_LAST and not ch.isspace()})
+    return cps + extras
+
 
 def rle_encode_row(row: bytes) -> bytes:
-    """PackBits-style RLE for one scanline of 8-bit alpha values.
-    Control byte:
-      bit7 == 1: repeat next 1 byte ((ctrl & 0x7F) + 1) times (1..128)
-      bit7 == 0: copy next (ctrl + 1) literal bytes (1..128)
-    """
+    """PackBits-style RLE for one scanline of 8-bit alpha values."""
     out = bytearray()
     n = len(row)
     i = 0
@@ -77,113 +100,94 @@ def rle_decode_row(data: bytes, offset: int, width: int) -> bytes:
     return bytes(out)
 
 
-def find_inter_font(explicit: str | None) -> str:
-    candidates = []
+def find_cjk_font(explicit: str | None) -> str:
+    candidates: list[str] = []
     if explicit:
         candidates.append(explicit)
+    # Search macOS AssetsV2 PingFang.ttc dynamically first (best Simplified Chinese UI font)
+    assets_root = Path("/System/Library/AssetsV2")
+    if assets_root.is_dir():
+        for p in sorted(assets_root.glob("**/PingFang.ttc")):
+            if p.is_file():
+                candidates.append(str(p))
     candidates.extend([
-        "/tmp/inter_font/Inter.ttf",
-        os.path.expanduser("~/Library/Fonts/Inter.ttf"),
-        os.path.expanduser("~/Library/Fonts/InterVariable.ttf"),
-        "/Library/Fonts/Inter.ttf",
-        "/usr/share/fonts/truetype/inter/Inter.ttf",
+        "/System/Library/Fonts/PingFang.ttc",
+        "/System/Library/Fonts/Hiragino Sans GB.ttc",
+        "/System/Library/Fonts/STHeiti Medium.ttc",
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Medium.ttc",
+        "/usr/share/fonts/noto-cjk/NotoSansCJK-Medium.ttc",
+        "/usr/share/fonts/truetype/noto/NotoSansSC-Medium.otf",
+        "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
     ])
     for p in candidates:
         if p and os.path.isfile(p):
             return p
     raise FileNotFoundError(
-        "Inter variable font (Inter.ttf) not found; pass --font /path/to/Inter.ttf"
+        "No CJK UI font found (PingFang.ttc / Hiragino Sans GB / NotoSansCJK). Pass --font /path/to/font."
     )
 
 
-def load_inter(font_path: str, size: int, weight: int, optical_size: int) -> tuple[ImageFont.FreeTypeFont, str]:
-    font = ImageFont.truetype(font_path, size)
-    try:
-        axes = font.get_variation_axes()
-        # Inter variable axes: [Optical size (14..32), Weight (100..900)]
-        vals = []
-        for ax in axes:
-            name = ax["name"].decode("utf-8", errors="ignore").lower()
-            lo, hi = ax["minimum"], ax["maximum"]
-            if "optical" in name or "opsz" in name:
-                vals.append(max(lo, min(hi, optical_size)))
-            elif "weight" in name or "wght" in name:
-                vals.append(max(lo, min(hi, weight)))
+def load_cjk_face(font_path: str, size: int, prefer_weight: str) -> tuple[ImageFont.FreeTypeFont, str]:
+    """Load the best SC face index from a TTC or single TTF/OTF."""
+    best_idx = 0
+    best_score = -1
+    if font_path.lower().endswith(".ttc"):
+        for idx in range(32):
+            try:
+                f = ImageFont.truetype(font_path, size, index=idx)
+            except Exception:
+                break
+            fam, style = f.getname()
+            fam_l = fam.lower()
+            sty_l = style.lower()
+            score = 0
+            if "sc" in fam_l or "gb" in fam_l or "cn" in fam_l:
+                score += 100
+            elif "hk" in fam_l or "tc" in fam_l or "jp" in fam_l or "kr" in fam_l:
+                score += 10
             else:
-                vals.append(ax["default"])
-        if vals:
-            font.set_variation_by_axes(vals)
-        return font, f"Inter (size={size}px, weight={weight}, opsz={optical_size})"
-    except Exception:
-        return font, f"Inter (size={size}px)"
+                score += 40
+            if prefer_weight.lower() in sty_l:
+                score += 50
+            elif prefer_weight.lower() == "semibold" and ("bold" in sty_l or "w6" in sty_l or "medium" in sty_l):
+                score += 30
+            elif prefer_weight.lower() == "medium" and ("regular" in sty_l or "w3" in sty_l):
+                score += 20
+            if score > best_score:
+                best_score = score
+                best_idx = idx
+        font = ImageFont.truetype(font_path, size, index=best_idx)
+        fam, style = font.getname()
+        return font, f"{fam} {style} ({size}px, idx={best_idx})"
+
+    font = ImageFont.truetype(font_path, size)
+    fam, style = font.getname()
+    return font, f"{fam} {style} ({size}px)"
 
 
-def rasterize_title_run(text: str, font: ImageFont.FreeTypeFont, tracking_px: float = -1.0) -> dict:
-    pad = 64
-    cap_bb = font.getbbox("H")
-    cap_mid_ref = pad + 0.5 * (cap_bb[1] + cap_bb[3])
-
-    bb = font.getbbox(text)
-    canvas_w = int((bb[2] - bb[0]) + len(text) * abs(tracking_px) + pad * 2 + 48)
-    canvas_h = (bb[3] - bb[1]) + pad * 2 + 48
-    img = Image.new("L", (canvas_w, canvas_h), 0)
-    draw = ImageDraw.Draw(img)
-
-    if tracking_px == 0.0:
-        draw.text((pad, pad), text, fill=255, font=font)
-    else:
-        for idx, ch in enumerate(text):
-            x = float(pad) if idx == 0 else float(pad) + font.getlength(text[:idx]) + idx * tracking_px
-            draw.text((round(x), pad), ch, fill=255, font=font)
-
-    nz = img.getbbox()
-    assert nz is not None, f"Empty rasterization for {text!r}"
-    x0, y0, x1, y1 = nz
-    crop = img.crop((x0, y0, x1, y1))
-    w, h = crop.size
-    cap_center_y256 = int(round((cap_mid_ref - y0) * 256.0))
-
-    raw = crop.tobytes()
-    row_offsets = []
-    rle_blob = bytearray()
-    for y in range(h):
-        row = raw[y * w:(y + 1) * w]
-        row_offsets.append(len(rle_blob))
-        rle_blob.extend(rle_encode_row(row))
-        assert rle_decode_row(rle_blob, row_offsets[-1], w) == row
-
-    return {
-        "text": text,
-        "width": w,
-        "height": h,
-        "cap_center_y256": cap_center_y256,
-        "row_offsets": row_offsets,
-        "data": bytes(rle_blob),
-        "raw_size": w * h,
-    }
-
-
-def rasterize_ascii_atlas(font: ImageFont.FreeTypeFont) -> dict:
-    pad = 48
+def rasterize_atlas(font: ImageFont.FreeTypeFont, codepoints: list[int]) -> dict:
+    pad = 40
     cap_bb = font.getbbox("H")
     cap_top = cap_bb[1]
     cap_bot = cap_bb[3]
     cap_mid = 0.5 * (cap_top + cap_bot)
     cap_height = cap_bot - cap_top
 
+    canvas_dim = max(160, int(cap_height * 3.2) + pad * 2)
+
     glyphs = []
-    all_row_offsets = []
+    all_row_offsets: list[int] = []
     all_rle_data = bytearray()
     max_glyph_w = 0
     max_glyph_h = 0
     raw_total = 0
 
-    for code in range(ASCII_FIRST, ASCII_LAST + 1):
+    for code in codepoints:
         ch = chr(code)
         adv_f = font.getlength(ch)
         adv256 = int(round(adv_f * 256.0))
 
-        img = Image.new("L", (220, 220), 0)
+        img = Image.new("L", (canvas_dim, canvas_dim), 0)
         draw = ImageDraw.Draw(img)
         draw.text((pad, pad), ch, fill=255, font=font)
         nz = img.getbbox()
@@ -194,7 +198,7 @@ def rasterize_ascii_atlas(font: ImageFont.FreeTypeFont) -> dict:
                 "width": 0,
                 "height": 0,
                 "bearing_x": 0,
-                "bearing_y_from_cap_mid": 0,
+                "bearing_y": 0,
                 "advance256": adv256,
                 "row_off_idx": len(all_row_offsets),
                 "data_off": len(all_rle_data),
@@ -206,7 +210,6 @@ def rasterize_ascii_atlas(font: ImageFont.FreeTypeFont) -> dict:
         crop = img.crop((x0, y0, x1, y1))
         w, h = crop.size
         bearing_x = x0 - pad
-        # Offset from shared optical cap-height midpoint (pad + cap_mid) to bitmap top (y0)
         bearing_y = int(round(y0 - (pad + cap_mid)))
 
         row_off_idx = len(all_row_offsets)
@@ -229,17 +232,17 @@ def rasterize_ascii_atlas(font: ImageFont.FreeTypeFont) -> dict:
             "width": w,
             "height": h,
             "bearing_x": bearing_x,
-            "bearing_y_from_cap_mid": bearing_y,
+            "bearing_y": bearing_y,
             "advance256": adv256,
             "row_off_idx": row_off_idx,
             "data_off": data_off,
             "data_size": len(glyph_rle),
         })
 
-    # Extract true Inter pair kerning from FreeType for common OS/menu characters
+    # Extract true FreeType ASCII pair kerning
     kern_chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 -./()_:"
     adv_cache = {c: font.getlength(c) for c in kern_chars}
-    kerns = []
+    kerns: list[tuple[int, int]] = []
     for a in kern_chars:
         for b in kern_chars:
             delta = font.getlength(a + b) - (adv_cache[a] + adv_cache[b])
@@ -279,39 +282,87 @@ def format_u32_array(name: str, vals: list[int]) -> str:
     return "\n".join(lines)
 
 
+def emit_atlas_c(prefix: str, atlas: dict, desc: str) -> list[str]:
+    out = [
+        f"/* {desc}: {len(atlas['glyphs'])} glyphs (95 ASCII + {len(atlas['glyphs']) - 95} Unicode/CJK), RLE={len(atlas['rle_data'])}B */",
+        format_u32_array(f"g{prefix}RowOffsets", atlas["row_offsets"]),
+        format_u8_array(f"g{prefix}RleData", atlas["rle_data"]),
+        "",
+        f"static const SHARKY_FONT_GLYPH g{prefix}Glyphs[{len(atlas['glyphs'])}] = {{",
+    ]
+    for g in atlas["glyphs"]:
+        cp = g["code"]
+        ch = chr(cp)
+        lbl = ch if (0x20 <= cp <= 0x7E and ch not in ("\\", '"', "*")) else f"U+{cp:04X}"
+        out.append(
+            f"  {{ 0x{cp:04X}u, {g['width']}u, {g['height']}u, {g['bearing_x']}, {g['bearing_y']}, "
+            f"{g['advance256']}u, {g['row_off_idx']}u, {g['data_off']}u, {g['data_size']}u }}, /* {lbl} */"
+        )
+    out.append("};")
+    out.append("")
+    kern_n = max(1, len(atlas["kerns"]))
+    out.append(f"static const SHARKY_KERN_PAIR g{prefix}Kerns[{kern_n}] = {{")
+    if atlas["kerns"]:
+        for i in range(0, len(atlas["kerns"]), 4):
+            chunk = ", ".join(f"{{ 0x{p:04X}u, {k} }}" for p, k in atlas["kerns"][i:i + 4])
+            out.append(f"  {chunk},")
+    else:
+        out.append("  { 0u, 0 },")
+    out.append("};")
+    out.append("")
+    out.append(f"static const SHARKY_FONT_ATLAS g{prefix} = {{")
+    out.append(
+        f"  {len(atlas['glyphs'])}u, {atlas['max_glyph_w']}u, {atlas['cap_height']}u, "
+        f"{len(atlas['kerns'])}u, g{prefix}Glyphs, g{prefix}RowOffsets, g{prefix}RleData, g{prefix}Kerns"
+    )
+    out.append("};")
+    out.append("")
+    return out
+
+
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Generate Inter ASCII RLE font header for Sharky Boot Menu")
-    ap.add_argument("--font", type=str, default=None, help="Path to Inter.ttf")
+    ap = argparse.ArgumentParser(description="Generate bilingual CJK+ASCII RLE font header for Sharky Boot Menu")
+    ap.add_argument("--font", type=str, default=None, help="Path to CJK+Latin UI font (.ttc/.ttf/.otf)")
+    ap.add_argument("--lg-size", type=int, default=64, help="Large atlas pixel size (default: 64)")
+    ap.add_argument("--sm-size", type=int, default=34, help="Small/UI atlas pixel size (default: 34)")
     args = ap.parse_args()
 
     repo_root = Path(__file__).resolve().parents[1]
     out_path = repo_root / "Include" / "SharkyBootMenuFont.h"
-    font_path = find_inter_font(args.font)
+    font_path = find_cjk_font(args.font)
 
-    title_font, title_desc = load_inter(font_path, size=104, weight=600, optical_size=32)
-    item_font, item_desc = load_inter(font_path, size=58, weight=500, optical_size=32)
+    lg_font, lg_desc = load_cjk_face(font_path, args.lg_size, "Semibold")
+    sm_font, sm_desc = load_cjk_face(font_path, args.sm_size, "Medium")
 
-    title = rasterize_title_run("Sharky Boot Menu", title_font, tracking_px=-1.0)
-    atlas = rasterize_ascii_atlas(item_font)
+    lg_cps = unique_sorted_codepoints(LARGE_EXTRA_CHARS)
+    sm_cps = unique_sorted_codepoints(SMALL_EXTRA_CHARS)
 
+    lg_atlas = rasterize_atlas(lg_font, lg_cps)
+    sm_atlas = rasterize_atlas(sm_font, sm_cps)
+
+    total_rle = len(lg_atlas["rle_data"]) + len(sm_atlas["rle_data"])
+    total_offs = (len(lg_atlas["row_offsets"]) + len(sm_atlas["row_offsets"])) * 4
     print(
-        f"[FONT] Title ({title_desc}): {title['width']}x{title['height']} "
-        f"rle={len(title['data'])}B ({100.0*len(title['data'])/title['raw_size']:.1f}%)"
+        f"[FONT] Large ({lg_desc}): {len(lg_cps)} glyphs "
+        f"max={lg_atlas['max_glyph_w']}x{lg_atlas['max_glyph_h']} capH={lg_atlas['cap_height']}px "
+        f"rle={len(lg_atlas['rle_data'])}B ({100.0*len(lg_atlas['rle_data'])/lg_atlas['raw_total']:.1f}%) "
+        f"kerns={len(lg_atlas['kerns'])}"
     )
     print(
-        f"[FONT] ASCII Atlas ({item_desc}): {len(atlas['glyphs'])} glyphs "
-        f"max={atlas['max_glyph_w']}x{atlas['max_glyph_h']} capH={atlas['cap_height']}px "
-        f"rle={len(atlas['rle_data'])}B ({100.0*len(atlas['rle_data'])/atlas['raw_total']:.1f}%) "
-        f"kerns={len(atlas['kerns'])}"
+        f"[FONT] Small ({sm_desc}): {len(sm_cps)} glyphs "
+        f"max={sm_atlas['max_glyph_w']}x{sm_atlas['max_glyph_h']} capH={sm_atlas['cap_height']}px "
+        f"rle={len(sm_atlas['rle_data'])}B ({100.0*len(sm_atlas['rle_data'])/sm_atlas['raw_total']:.1f}%) "
+        f"kerns={len(sm_atlas['kerns'])}"
     )
+    print(f"[FONT] Total binary footprint estimate: {(total_rle + total_offs) / 1024.0:.1f} KiB")
 
-    max_run_w = max(title["width"], atlas["max_glyph_w"])
+    max_glyph_w = max(lg_atlas["max_glyph_w"], sm_atlas["max_glyph_w"])
 
     parts = [
         "// SPDX-License-Identifier: MIT",
         "// Auto-generated by scripts/gen_boot_menu_font.py — DO NOT EDIT BY HAND.",
-        f"// Title font: {title_desc}",
-        f"// Item font:  {item_desc} (printable ASCII 0x20..0x7E + FreeType kerning)",
+        f"// Large atlas: {lg_desc}",
+        f"// Small atlas: {sm_desc}",
         "// Per-row PackBits RLE 8-bit anti-aliased alpha coverage for native 3048x2032.",
         "#ifndef SHARKY_BOOT_MENU_FONT_H",
         "#define SHARKY_BOOT_MENU_FONT_H",
@@ -341,24 +392,13 @@ def main() -> int:
         "#endif",
         "#endif",
         "",
-        f"#define SHARKY_FONT_MAX_RUN_WIDTH  {max_run_w}u",
-        f"#define SHARKY_FONT_MAX_GLYPH_W    {atlas['max_glyph_w']}u",
+        f"#define SHARKY_FONT_MAX_GLYPH_W    {max_glyph_w}u",
         f"#define SHARKY_FONT_ASCII_FIRST    {ASCII_FIRST}u",
         f"#define SHARKY_FONT_ASCII_LAST     {ASCII_LAST}u",
         f"#define SHARKY_FONT_ASCII_COUNT    {ASCII_LAST - ASCII_FIRST + 1}u",
-        f"#define SHARKY_FONT_ITEM_CAP_H     {atlas['cap_height']}u",
-        f"#define SHARKY_FONT_KERN_COUNT     {len(atlas['kerns'])}u",
         "",
         "typedef struct {",
-        "  sharky_u16       Width;",
-        "  sharky_u16       Height;",
-        "  sharky_i32       CapCenterY256;",
-        "  sharky_u32       DataSize;",
-        "  const sharky_u32 *RowOffsets;",
-        "  const sharky_u8  *Data;",
-        "} SHARKY_GLYPH_RUN;",
-        "",
-        "typedef struct {",
+        "  sharky_u32 Codepoint;   /* Unicode codepoint, ascending (0..94 = ASCII 0x20..0x7E) */",
         "  sharky_u16 Width;",
         "  sharky_u16 Height;",
         "  sharky_i16 BearingX;",
@@ -367,46 +407,28 @@ def main() -> int:
         "  sharky_u32 RowOffIdx;",
         "  sharky_u32 DataOffset;",
         "  sharky_u32 DataSize;",
-        "} SHARKY_ASCII_GLYPH;",
+        "} SHARKY_FONT_GLYPH;",
         "",
         "typedef struct {",
         "  sharky_u16 Pair;        /* ((Left << 8) | Right) sorted ascending */",
         "  sharky_i16 Kern256;     /* Kerning delta in Q8.8 */",
         "} SHARKY_KERN_PAIR;",
         "",
-        "/* Pre-kerned Inter Display SemiBold title: \"Sharky Boot Menu\" */",
-        format_u32_array("gSharkyTitleRowOff", title["row_offsets"]),
-        format_u8_array("gSharkyTitleData", title["data"]),
-        "static const SHARKY_GLYPH_RUN gSharkyGlyphTitle = {",
-        f"  {title['width']}u, {title['height']}u, {title['cap_center_y256']}, {len(title['data'])}u,",
-        "  gSharkyTitleRowOff, gSharkyTitleData",
-        "};",
+        "typedef struct {",
+        "  sharky_u32               GlyphCount;",
+        "  sharky_u32               MaxGlyphW;",
+        "  sharky_u32               CapHeight;",
+        "  sharky_u32               KernCount;",
+        "  const SHARKY_FONT_GLYPH *Glyphs;",
+        "  const sharky_u32        *RowOffsets;",
+        "  const sharky_u8         *RleData;",
+        "  const SHARKY_KERN_PAIR  *Kerns;",
+        "} SHARKY_FONT_ATLAS;",
         "",
-        "/* Inter Display Medium printable ASCII (0x20..0x7E) dynamic glyph atlas */",
-        format_u32_array("gSharkyItemRowOffsets", atlas["row_offsets"]),
-        format_u8_array("gSharkyItemRleData", atlas["rle_data"]),
-        "",
-        f"static const SHARKY_ASCII_GLYPH gSharkyItemGlyphs[{len(atlas['glyphs'])}] = {{",
     ]
 
-    for g in atlas["glyphs"]:
-        ch = chr(g["code"])
-        lbl = ch if ch not in ("\\", '"') else f"\\{ch}"
-        parts.append(
-            f"  {{ {g['width']}u, {g['height']}u, {g['bearing_x']}, {g['bearing_y_from_cap_mid']}, "
-            f"{g['advance256']}u, {g['row_off_idx']}u, {g['data_off']}u, {g['data_size']}u }}, /* 0x{g['code']:02X} '{lbl}' */"
-        )
-    parts.append("};")
-    parts.append("")
-    parts.append(f"static const SHARKY_KERN_PAIR gSharkyItemKerns[{max(1, len(atlas['kerns']))}] = {{")
-    if atlas["kerns"]:
-        for i in range(0, len(atlas["kerns"]), 4):
-            chunk = ", ".join(f"{{ 0x{p:04X}u, {k} }}" for p, k in atlas["kerns"][i:i + 4])
-            parts.append(f"  {chunk},")
-    else:
-        parts.append("  { 0u, 0 },")
-    parts.append("};")
-    parts.append("")
+    parts.extend(emit_atlas_c("SharkyFontLg", lg_atlas, lg_desc))
+    parts.extend(emit_atlas_c("SharkyFontSm", sm_atlas, sm_desc))
     parts.append("#endif /* SHARKY_BOOT_MENU_FONT_H */")
     parts.append("")
 

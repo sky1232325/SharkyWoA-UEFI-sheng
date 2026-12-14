@@ -35,8 +35,12 @@ typedef size_t   sharky_usize;
 #endif
 
 #define SHARKY_CFG_MAX_CUSTOM   4u
-#define SHARKY_CFG_LABEL_CAP    48u
+#define SHARKY_CFG_LABEL_CAP    64u
+#define SHARKY_CFG_TITLE_CAP    96u
 #define SHARKY_CFG_PATH_CAP     128u
+
+#define SHARKY_LANG_ZH          0u
+#define SHARKY_LANG_EN          1u
 
 typedef struct {
   char Label[SHARKY_CFG_LABEL_CAP];
@@ -46,7 +50,12 @@ typedef struct {
 typedef struct {
   sharky_u32              TimeoutSec;      /* Default 5; 0 = no auto-boot timeout */
   sharky_u32              HasTimeout;
+  sharky_u32              Lang;            /* SHARKY_LANG_ZH (0) or SHARKY_LANG_EN (1) */
+  sharky_u32              HasLang;
+  sharky_u32              RememberLast;    /* 1 = persist booted OS as new default */
+  char                    Title[SHARKY_CFG_TITLE_CAP];
   char                    DefaultMatch[SHARKY_CFG_LABEL_CAP];
+  char                    OnceMatch[SHARKY_CFG_LABEL_CAP];
   char                    WindowsLabel[SHARKY_CFG_LABEL_CAP];
   char                    AndroidLabel[SHARKY_CFG_LABEL_CAP];
   char                    FastbootLabel[SHARKY_CFG_LABEL_CAP];
@@ -147,7 +156,7 @@ SharkyTrimSlice (const char *Buf, sharky_usize Start, sharky_usize End, char *Ou
   sharky_u32 OutIdx = 0u;
   for (sharky_usize i = Start; i < End && OutIdx + 1u < Cap; i++) {
     sharky_u8 Ch = (sharky_u8)Buf[i];
-    if (Ch >= 0x20u && Ch <= 0x7Eu) {
+    if (Ch >= 0x20u && Ch != 0x7Fu) {
       Out[OutIdx++] = (char)Ch;
     }
   }
@@ -334,14 +343,19 @@ SharkyParseBlsEntryConf (
   }
 }
 
-/* Parse optional \sharky-boot.cfg ASCII text into SHARKY_BOOT_CFG. */
+/* Parse optional \sharky-boot.cfg UTF-8/ASCII text into SHARKY_BOOT_CFG. */
 static inline void
 SharkyInitBootCfg (SHARKY_BOOT_CFG *Cfg)
 {
   if (Cfg == NULL) { return; }
   Cfg->TimeoutSec = 5u;
   Cfg->HasTimeout = 0u;
+  Cfg->Lang = SHARKY_LANG_ZH;
+  Cfg->HasLang = 0u;
+  Cfg->RememberLast = 0u;
+  Cfg->Title[0] = '\0';
   Cfg->DefaultMatch[0] = '\0';
+  Cfg->OnceMatch[0] = '\0';
   Cfg->WindowsLabel[0] = '\0';
   Cfg->AndroidLabel[0] = '\0';
   Cfg->FastbootLabel[0] = '\0';
@@ -358,6 +372,10 @@ SharkyParseBootCfg (const char *Data, sharky_usize Len, SHARKY_BOOT_CFG *Cfg)
   if (Data == NULL || Len == 0u || Cfg == NULL) { return; }
 
   sharky_usize Pos = 0u;
+  /* Skip optional UTF-8 BOM */
+  if (Len >= 3u && (sharky_u8)Data[0] == 0xEFu && (sharky_u8)Data[1] == 0xBBu && (sharky_u8)Data[2] == 0xBFu) {
+    Pos = 3u;
+  }
   while (Pos < Len) {
     sharky_usize LineStart = Pos;
     while (Pos < Len && Data[Pos] != '\n') { Pos++; }
@@ -372,7 +390,7 @@ SharkyParseBootCfg (const char *Data, sharky_usize Len, SHARKY_BOOT_CFG *Cfg)
     if (Eq >= LineEnd) { continue; }
 
     char Key[32];
-    char Val[SHARKY_CFG_LABEL_CAP + SHARKY_CFG_PATH_CAP + 4u];
+    char Val[SHARKY_CFG_TITLE_CAP + SHARKY_CFG_PATH_CAP + 4u];
     SharkyTrimSlice (Data, LineStart, Eq, Key, sizeof (Key));
     SharkyTrimSlice (Data, Eq + 1u, LineEnd, Val, sizeof (Val));
     if (Key[0] == '\0' || Val[0] == '\0') { continue; }
@@ -389,6 +407,20 @@ SharkyParseBootCfg (const char *Data, sharky_usize Len, SHARKY_BOOT_CFG *Cfg)
         Cfg->TimeoutSec = Sec;
         Cfg->HasTimeout = 1u;
       }
+    } else if (SharkyStrCaseEq (Key, "lang") || SharkyStrCaseEq (Key, "language")) {
+      if (SharkyStrCaseEq (Val, "en") || SharkyStrCaseEq (Val, "en-us") || SharkyStrCaseEq (Val, "english")) {
+        Cfg->Lang = SHARKY_LANG_EN;
+        Cfg->HasLang = 1u;
+      } else if (SharkyStrCaseEq (Val, "zh") || SharkyStrCaseEq (Val, "zh-cn") || SharkyStrCaseEq (Val, "chinese")) {
+        Cfg->Lang = SHARKY_LANG_ZH;
+        Cfg->HasLang = 1u;
+      }
+    } else if (SharkyStrCaseEq (Key, "remember_last")) {
+      Cfg->RememberLast = (SharkyStrCaseEq (Val, "1") || SharkyStrCaseEq (Val, "true") || SharkyStrCaseEq (Val, "yes")) ? 1u : 0u;
+    } else if (SharkyStrCaseEq (Key, "title")) {
+      SharkyStrCopy (Cfg->Title, sizeof (Cfg->Title), Val);
+    } else if (SharkyStrCaseEq (Key, "once") || SharkyStrCaseEq (Key, "boot_once")) {
+      SharkyStrCopy (Cfg->OnceMatch, sizeof (Cfg->OnceMatch), Val);
     } else if (SharkyStrCaseEq (Key, "default")) {
       SharkyStrCopy (Cfg->DefaultMatch, sizeof (Cfg->DefaultMatch), Val);
     } else if (SharkyStrCaseEq (Key, "windows_label")) {
@@ -415,6 +447,100 @@ SharkyParseBootCfg (const char *Data, sharky_usize Len, SHARKY_BOOT_CFG *Cfg)
       }
     }
   }
+}
+
+static inline void
+SharkyAppendStr (char *Out, sharky_usize Cap, sharky_usize *Pos, const char *S)
+{
+  if (Out == NULL || Pos == NULL || S == NULL) { return; }
+  while (*S != '\0' && (*Pos + 1u) < Cap) {
+    Out[(*Pos)++] = *S++;
+  }
+  if (*Pos < Cap) {
+    Out[*Pos] = '\0';
+  }
+}
+
+static inline void
+SharkyAppendU32 (char *Out, sharky_usize Cap, sharky_usize *Pos, sharky_u32 Val)
+{
+  char Tmp[16];
+  sharky_u32 N = 0u;
+  if (Val == 0u) {
+    Tmp[N++] = '0';
+  } else {
+    while (Val > 0u && N < sizeof (Tmp)) {
+      Tmp[N++] = (char)('0' + (Val % 10u));
+      Val /= 10u;
+    }
+  }
+  while (N > 0u && (*Pos + 1u) < Cap) {
+    Out[(*Pos)++] = Tmp[--N];
+  }
+  if (*Pos < Cap) {
+    Out[*Pos] = '\0';
+  }
+}
+
+/* Serialize SHARKY_BOOT_CFG cleanly back to \sharky-boot.cfg UTF-8 text.
+ * Returns number of bytes written (excluding NUL terminator). */
+static inline sharky_usize
+SharkyFormatBootCfg (const SHARKY_BOOT_CFG *Cfg, char *Out, sharky_usize Cap)
+{
+  if (Cfg == NULL || Out == NULL || Cap < 16u) {
+    return 0u;
+  }
+  sharky_usize Pos = 0u;
+  Out[0] = '\0';
+
+  SharkyAppendStr (Out, Cap, &Pos, "# Sharky Boot Menu configuration (Xiaomi Pad 6S Pro / sheng)\n");
+  if (Cfg->DefaultMatch[0] != '\0') {
+    SharkyAppendStr (Out, Cap, &Pos, "default=");
+    SharkyAppendStr (Out, Cap, &Pos, Cfg->DefaultMatch);
+    SharkyAppendStr (Out, Cap, &Pos, "\n");
+  }
+  SharkyAppendStr (Out, Cap, &Pos, "timeout=");
+  SharkyAppendU32 (Out, Cap, &Pos, (Cfg->TimeoutSec > 60u) ? 60u : Cfg->TimeoutSec);
+  SharkyAppendStr (Out, Cap, &Pos, "\n");
+  SharkyAppendStr (Out, Cap, &Pos, "lang=");
+  SharkyAppendStr (Out, Cap, &Pos, (Cfg->Lang == SHARKY_LANG_EN) ? "en\n" : "zh\n");
+  SharkyAppendStr (Out, Cap, &Pos, "remember_last=");
+  SharkyAppendStr (Out, Cap, &Pos, Cfg->RememberLast ? "1\n" : "0\n");
+  if (Cfg->OnceMatch[0] != '\0') {
+    SharkyAppendStr (Out, Cap, &Pos, "once=");
+    SharkyAppendStr (Out, Cap, &Pos, Cfg->OnceMatch);
+    SharkyAppendStr (Out, Cap, &Pos, "\n");
+  }
+  if (Cfg->Title[0] != '\0') {
+    SharkyAppendStr (Out, Cap, &Pos, "title=");
+    SharkyAppendStr (Out, Cap, &Pos, Cfg->Title);
+    SharkyAppendStr (Out, Cap, &Pos, "\n");
+  }
+  if (Cfg->WindowsLabel[0] != '\0') {
+    SharkyAppendStr (Out, Cap, &Pos, "windows_label=");
+    SharkyAppendStr (Out, Cap, &Pos, Cfg->WindowsLabel);
+    SharkyAppendStr (Out, Cap, &Pos, "\n");
+  }
+  if (Cfg->AndroidLabel[0] != '\0') {
+    SharkyAppendStr (Out, Cap, &Pos, "android_label=");
+    SharkyAppendStr (Out, Cap, &Pos, Cfg->AndroidLabel);
+    SharkyAppendStr (Out, Cap, &Pos, "\n");
+  }
+  if (Cfg->FastbootLabel[0] != '\0') {
+    SharkyAppendStr (Out, Cap, &Pos, "fastboot_label=");
+    SharkyAppendStr (Out, Cap, &Pos, Cfg->FastbootLabel);
+    SharkyAppendStr (Out, Cap, &Pos, "\n");
+  }
+  for (sharky_u32 i = 0u; i < Cfg->CustomCount && i < SHARKY_CFG_MAX_CUSTOM; i++) {
+    if (Cfg->Custom[i].Label[0] != '\0' && Cfg->Custom[i].EfiPath[0] != '\0') {
+      SharkyAppendStr (Out, Cap, &Pos, "entry=");
+      SharkyAppendStr (Out, Cap, &Pos, Cfg->Custom[i].Label);
+      SharkyAppendStr (Out, Cap, &Pos, " | ");
+      SharkyAppendStr (Out, Cap, &Pos, Cfg->Custom[i].EfiPath);
+      SharkyAppendStr (Out, Cap, &Pos, "\n");
+    }
+  }
+  return Pos;
 }
 
 #endif /* SHARKY_BOOT_CONFIG_H */

@@ -53,11 +53,17 @@ TestRenderResolution (uint32_t Width, uint32_t Height, uint32_t ExtraStride)
   SharkyMenuRenderFull (&FbBgr, 0u, 800u, &LayoutBgr);
   SharkyMenuRenderFull (&FbRgb, 0u, 800u, &LayoutRgb);
 
-  /* Verify layout invariants */
+  /* Verify layout invariants (side-by-side Hero in landscape, vertical stack in portrait) */
   assert (LayoutBgr.TitleRect.X >= 0 && LayoutBgr.TitleRect.X + LayoutBgr.TitleRect.W <= (int32_t)Width);
   assert (LayoutBgr.CardRect[0].X >= 0 && LayoutBgr.CardRect[0].X + LayoutBgr.CardRect[0].W <= (int32_t)Width);
+  assert (LayoutBgr.CardRect[1].X >= 0 && LayoutBgr.CardRect[1].X + LayoutBgr.CardRect[1].W <= (int32_t)Width);
   assert (LayoutBgr.CardRect[1].Y + LayoutBgr.CardRect[1].H <= (int32_t)Height);
-  assert (LayoutBgr.CardRect[0].Y + LayoutBgr.CardRect[0].H < LayoutBgr.CardRect[1].Y);
+  if (LayoutBgr.HeroMode) {
+    assert (LayoutBgr.CardRect[0].X + LayoutBgr.CardRect[0].W < LayoutBgr.CardRect[1].X);
+    assert (LayoutBgr.CardRect[0].Y == LayoutBgr.CardRect[1].Y);
+  } else {
+    assert (LayoutBgr.CardRect[0].Y + LayoutBgr.CardRect[0].H < LayoutBgr.CardRect[1].Y);
+  }
 
   /* Verify BGRX and RGBX produce identical unpacked RGB values at every single pixel */
   uint32_t NonCanvasCount = 0u;
@@ -67,14 +73,14 @@ TestRenderResolution (uint32_t Width, uint32_t Height, uint32_t ExtraStride)
       SharkyUnpackPixel (SharkyPixelBgrx, BufBgr[(size_t)y * Stride + x], &r0, &g0, &b0);
       SharkyUnpackPixel (SharkyPixelRgbx, BufRgb[(size_t)y * Stride + x], &r1, &g1, &b1);
       assert (r0 == r1 && g0 == g1 && b0 == b1);
-      if (r0 != 0x0Bu || g0 != 0x0Du || b0 != 0x12u) {
+      if (r0 != 0x0Au || g0 != 0x0Du || b0 != 0x13u) {
         NonCanvasCount++;
       }
     }
   }
   assert (NonCanvasCount > 1000u);
 
-  /* Verify corners are solid matte obsidian canvas (#0B0D12) */
+  /* Verify corners are solid matte obsidian canvas (#0A0D13) */
   uint32_t ExpectedCanvasBgr = SharkyPackHex (SharkyPixelBgrx, SHARKY_COL_CANVAS);
   assert (BufBgr[0] == ExpectedCanvasBgr);
   assert (BufBgr[Width - 1u] == ExpectedCanvasBgr);
@@ -534,24 +540,49 @@ TestSingleSlotDualbootAndMultiOs (void)
     free (Chn);
   }
 
-  /* 5. Dynamic BootConfig / BCD / BLS / Android os_version / Vendor label parsers */
+  /* 5. Dynamic BootConfig / BCD / BLS / Android os_version / Vendor label parsers + serialization */
   SHARKY_BOOT_CFG Cfg;
   SharkyInitBootCfg (&Cfg);
   const char *SampleCfg =
-    "# Sharky Boot Menu config\n"
+    "\xEF\xBB\xBF# Sharky Boot Menu config\n"
     "timeout = 8\n"
+    "lang = zh\n"
+    "remember_last = 1\n"
+    "title = 小米平板 6S Pro · 系统启动引导\n"
     "default = Arch\n"
+    "once = hyperos\n"
     "windows_label = Windows 11 Pro\n"
-    "android_label = HyperOS 3\n"
+    "android_label = 小米澎湃 OS\n"
     "entry = Fedora Workstation | /EFI/fedora/grubaa64.efi\n";
   SharkyParseBootCfg (SampleCfg, strlen (SampleCfg), &Cfg);
   assert (Cfg.HasTimeout == 1u && Cfg.TimeoutSec == 8u);
+  assert (Cfg.HasLang == 1u && Cfg.Lang == SHARKY_LANG_ZH);
+  assert (Cfg.RememberLast == 1u);
+  assert (strcmp (Cfg.Title, "小米平板 6S Pro · 系统启动引导") == 0);
   assert (strcmp (Cfg.DefaultMatch, "Arch") == 0);
+  assert (strcmp (Cfg.OnceMatch, "hyperos") == 0);
   assert (strcmp (Cfg.WindowsLabel, "Windows 11 Pro") == 0);
-  assert (strcmp (Cfg.AndroidLabel, "HyperOS 3") == 0);
+  assert (strcmp (Cfg.AndroidLabel, "小米澎湃 OS") == 0);
   assert (Cfg.CustomCount == 1u);
   assert (strcmp (Cfg.Custom[0].Label, "Fedora Workstation") == 0);
   assert (strcmp (Cfg.Custom[0].EfiPath, "\\EFI\\fedora\\grubaa64.efi") == 0);
+
+  /* Consume once= and round-trip serialize -> re-parse */
+  Cfg.OnceMatch[0] = '\0';
+  SharkyStrCopy (Cfg.DefaultMatch, sizeof (Cfg.DefaultMatch), "Windows 11");
+  char SerBuf[1024];
+  size_t SerLen = SharkyFormatBootCfg (&Cfg, SerBuf, sizeof (SerBuf));
+  assert (SerLen > 40u && strstr (SerBuf, "once=") == NULL);
+  assert (strstr (SerBuf, "default=Windows 11\n") != NULL);
+  SHARKY_BOOT_CFG Cfg2;
+  SharkyInitBootCfg (&Cfg2);
+  SharkyParseBootCfg (SerBuf, SerLen, &Cfg2);
+  assert (Cfg2.TimeoutSec == 8u && Cfg2.Lang == SHARKY_LANG_ZH && Cfg2.RememberLast == 1u);
+  assert (strcmp (Cfg2.DefaultMatch, "Windows 11") == 0);
+  assert (Cfg2.OnceMatch[0] == '\0');
+  assert (strcmp (Cfg2.Title, "小米平板 6S Pro · 系统启动引导") == 0);
+  assert (strcmp (Cfg2.AndroidLabel, "小米澎湃 OS") == 0);
+  assert (Cfg2.CustomCount == 1u && strcmp (Cfg2.Custom[0].Label, "Fedora Workstation") == 0);
 
   const char *SampleBls = "title   Arch Linux (6.12 LTS)\nefi     /EFI/Linux/arch-linux.efi\n";
   char BlsTitle[SHARKY_CFG_LABEL_CAP], BlsEfi[SHARKY_CFG_PATH_CAP];
@@ -609,8 +640,13 @@ TestSingleSlotDualbootAndMultiOs (void)
 
     SharkyMenuRenderDynamic (&Fb, 3u, Labels3, 0u, 500u, &L3);
     assert (L3.ItemCount == 3u);
-    assert (L3.CardRect[0].Y + L3.CardRect[0].H < L3.CardRect[1].Y);
-    assert (L3.CardRect[1].Y + L3.CardRect[1].H < L3.CardRect[2].Y);
+    if (L3.HeroMode) {
+      assert (L3.CardRect[0].X + L3.CardRect[0].W < L3.CardRect[1].X);
+      assert (L3.CardRect[1].X + L3.CardRect[1].W < L3.CardRect[2].X);
+    } else {
+      assert (L3.CardRect[0].Y + L3.CardRect[0].H < L3.CardRect[1].Y);
+      assert (L3.CardRect[1].Y + L3.CardRect[1].H < L3.CardRect[2].Y);
+    }
     assert (L3.CardRect[2].Y + L3.CardRect[2].H <= (int32_t)H);
     SharkyMenuRenderCards (&Fb, &L3, 2u, 0u);
     SharkyMenuRenderDynamic (&FbRef, 3u, Labels3, 2u, 0u, NULL);
@@ -659,7 +695,7 @@ main (int argc, char **argv)
   /* 3. Single-slot Dualboot & Multi-OS menu verification */
   TestSingleSlotDualbootAndMultiOs ();
 
-  /* 3. Render 3048x2032 reference PPMs for visual inspection & PNG export */
+  /* 3. Render 3048x2032 rich bilingual Hero UI PPMs + dirty-rect parity verification */
   const uint32_t W = 3048u, H = 2032u;
   uint32_t *Pixels = (uint32_t *)calloc ((size_t)W * (size_t)H, sizeof (uint32_t));
   assert (Pixels != NULL);
@@ -667,15 +703,73 @@ main (int argc, char **argv)
 
   char PathBuf[1024];
 
-  /* sel0: Dynamic 4-item Inter menu (Windows 11 selected, ~72% countdown hairline) */
-  static const char *const PreviewLabels[4] = { "Windows 11", "Arch Linux", "HyperOS", "Fastboot" };
-  SharkyMenuRenderDynamic (&Fb, 4u, PreviewLabels, 0u, 720u, NULL);
-  snprintf (PathBuf, sizeof (PathBuf), "%s/sharky_menu_sel0.ppm", OutDir);
+  /* Scene A: 12 GB + 512 GB Chinese Hero 2-col + 3 utility pills (Windows 11 selected, 72% countdown) */
+  SHARKY_MENU_SPEC SpecZh12;
+  SharkyInitMenuSpec (&SpecZh12, 0u);
+  SharkyCopyUtf8 (SpecZh12.HwInfo, sizeof (SpecZh12.HwInfo), "12 GB 内存  ·  512 GB 存储  ·  SM8550");
+  SpecZh12.ItemCount = 5u;
+  SharkyCopyUtf8 (SpecZh12.Items[0].Label, sizeof (SpecZh12.Items[0].Label), "Windows 11");
+  SharkyCopyUtf8 (SpecZh12.Items[0].Subtitle, sizeof (SpecZh12.Items[0].Subtitle), "ARM64 桌面系统 · 238 GB NTFS");
+  SpecZh12.Items[0].Icon = SharkyIconWindows; SpecZh12.Items[0].Role = SharkyRolePrimary; SpecZh12.Items[0].Shortcut = '1';
+  SharkyCopyUtf8 (SpecZh12.Items[1].Label, sizeof (SpecZh12.Items[1].Label), "小米澎湃 OS");
+  SharkyCopyUtf8 (SpecZh12.Items[1].Subtitle, sizeof (SpecZh12.Items[1].Subtitle), "原厂平板系统 · 238 GB");
+  SpecZh12.Items[1].Icon = SharkyIconHyperOs; SpecZh12.Items[1].Role = SharkyRolePrimary; SpecZh12.Items[1].Shortcut = '2';
+  SharkyCopyUtf8 (SpecZh12.Items[2].Label, sizeof (SpecZh12.Items[2].Label), "切换默认系统");
+  SpecZh12.Items[2].Icon = SharkyIconDefault; SpecZh12.Items[2].Role = SharkyRoleUtility;
+  SharkyCopyUtf8 (SpecZh12.Items[3].Label, sizeof (SpecZh12.Items[3].Label), "Fastboot 线刷");
+  SpecZh12.Items[3].Icon = SharkyIconFastboot; SpecZh12.Items[3].Role = SharkyRoleUtility;
+  SharkyCopyUtf8 (SpecZh12.Items[4].Label, sizeof (SpecZh12.Items[4].Label), "关机");
+  SpecZh12.Items[4].Icon = SharkyIconPower; SpecZh12.Items[4].Role = SharkyRoleUtility;
+
+  SHARKY_MENU_LAYOUT LayoutZh12;
+  SharkyMenuRenderRich (
+    &Fb, &SpecZh12, 0u, 0u, 720u,
+    "4 秒后自动启动 Windows 11  ·  按任意键取消倒计时",
+    SHARKY_COL_STATUS_TX,
+    &LayoutZh12
+    );
+  assert (LayoutZh12.HeroMode == 1u && LayoutZh12.PrimaryCount == 2u && LayoutZh12.UtilityCount == 3u);
+  snprintf (PathBuf, sizeof (PathBuf), "%s/preview_12g_512g_zh.ppm", OutDir);
   WritePpm (PathBuf, &Fb);
 
-  /* sel1: HyperOS selected (after keypress, countdown cancelled -> no hairline) */
-  SharkyMenuRenderFull (&Fb, 1u, 0u, NULL);
-  snprintf (PathBuf, sizeof (PathBuf), "%s/sharky_menu_sel1.ppm", OutDir);
+  /* Scene B: 16 GB + 1 TB Chinese Hero (HyperOS selected & set as default, toast displayed) */
+  SHARKY_MENU_SPEC SpecZh16 = SpecZh12;
+  SharkyCopyUtf8 (SpecZh16.HwInfo, sizeof (SpecZh16.HwInfo), "16 GB 内存  ·  1 TB 存储  ·  SM8550");
+  SharkyCopyUtf8 (SpecZh16.Items[0].Subtitle, sizeof (SpecZh16.Items[0].Subtitle), "ARM64 桌面系统 · 471 GB NTFS");
+  SharkyCopyUtf8 (SpecZh16.Items[1].Subtitle, sizeof (SpecZh16.Items[1].Subtitle), "原厂平板系统 · 471 GB");
+  SharkyMenuRenderRich (
+    &Fb, &SpecZh16, 1u, 1u, 0u,
+    "已将 小米澎湃 OS 设为默认启动项",
+    SHARKY_COL_STATUS_OK,
+    NULL
+    );
+  snprintf (PathBuf, sizeof (PathBuf), "%s/preview_16g_1tb_zh_hyperos.ppm", OutDir);
+  WritePpm (PathBuf, &Fb);
+
+  /* Scene C: 16 GB + 1 TB English Hero */
+  SHARKY_MENU_SPEC SpecEn16;
+  SharkyInitMenuSpec (&SpecEn16, 1u);
+  SharkyCopyUtf8 (SpecEn16.HwInfo, sizeof (SpecEn16.HwInfo), "16 GB RAM  ·  1 TB Storage  ·  SM8550");
+  SpecEn16.ItemCount = 5u;
+  SharkyCopyUtf8 (SpecEn16.Items[0].Label, sizeof (SpecEn16.Items[0].Label), "Windows 11");
+  SharkyCopyUtf8 (SpecEn16.Items[0].Subtitle, sizeof (SpecEn16.Items[0].Subtitle), "ARM64 Desktop · 471 GB NTFS");
+  SpecEn16.Items[0].Icon = SharkyIconWindows; SpecEn16.Items[0].Role = SharkyRolePrimary; SpecEn16.Items[0].Shortcut = '1';
+  SharkyCopyUtf8 (SpecEn16.Items[1].Label, sizeof (SpecEn16.Items[1].Label), "HyperOS");
+  SharkyCopyUtf8 (SpecEn16.Items[1].Subtitle, sizeof (SpecEn16.Items[1].Subtitle), "Xiaomi Tablet OS · 471 GB");
+  SpecEn16.Items[1].Icon = SharkyIconHyperOs; SpecEn16.Items[1].Role = SharkyRolePrimary; SpecEn16.Items[1].Shortcut = '2';
+  SharkyCopyUtf8 (SpecEn16.Items[2].Label, sizeof (SpecEn16.Items[2].Label), "Toggle Default");
+  SpecEn16.Items[2].Icon = SharkyIconDefault; SpecEn16.Items[2].Role = SharkyRoleUtility;
+  SharkyCopyUtf8 (SpecEn16.Items[3].Label, sizeof (SpecEn16.Items[3].Label), "Fastboot");
+  SpecEn16.Items[3].Icon = SharkyIconFastboot; SpecEn16.Items[3].Role = SharkyRoleUtility;
+  SharkyCopyUtf8 (SpecEn16.Items[4].Label, sizeof (SpecEn16.Items[4].Label), "Power Off");
+  SpecEn16.Items[4].Icon = SharkyIconPower; SpecEn16.Items[4].Role = SharkyRoleUtility;
+  SharkyMenuRenderRich (
+    &Fb, &SpecEn16, 0u, 0u, 850u,
+    "Auto-booting Windows 11 in 4s  ·  Press any key to cancel",
+    SHARKY_COL_STATUS_TX,
+    NULL
+    );
+  snprintf (PathBuf, sizeof (PathBuf), "%s/preview_16g_1tb_en.ppm", OutDir);
   WritePpm (PathBuf, &Fb);
 
   /* cleared: post-clear 100% pure black (0x00000000) */
@@ -687,7 +781,7 @@ main (int argc, char **argv)
   WritePpm (PathBuf, &Fb);
 
   free (Pixels);
-  printf ("[PASS] Rendered 3048x2032 PPMs to %s\n", OutDir);
+  printf ("[PASS] Rendered 3048x2032 bilingual Hero PPMs to %s\n", OutDir);
 
   /* Verify SharkyMenuUpdateHairline() matches full card render byte-for-byte across
    * countdown progress values while modifying ZERO pixels outside its tiny dirty rect. */
@@ -725,6 +819,56 @@ main (int argc, char **argv)
     free (Ref);
     free (Pre);
     printf ("[PASS] SharkyMenuUpdateHairline() pixel-exact & zero out-of-rect writes\n");
+  }
+
+  /* Verify SharkyMenuRenderInteractive() + SharkyMenuUpdateHairline() + SharkyDrawStatusStrip()
+   * on the full 5-item bilingual Hero + Utility layout (exact pixel parity vs full render!) */
+  {
+    const uint32_t TW = 1524u, TH = 1016u;
+    size_t N = (size_t)TW * (size_t)TH;
+    uint32_t *Inc = (uint32_t *)calloc (N, sizeof (uint32_t));
+    uint32_t *Ref = (uint32_t *)calloc (N, sizeof (uint32_t));
+    assert (Inc != NULL && Ref != NULL);
+    SHARKY_FB FbInc = { Inc, TW, TH, TW, SharkyPixelBgrx };
+    SHARKY_FB FbRef = { Ref, TW, TH, TW, SharkyPixelBgrx };
+
+    SHARKY_MENU_SPEC Spec;
+    SharkyInitMenuSpec (&Spec, 0u);
+    SharkyCopyUtf8 (Spec.HwInfo, sizeof (Spec.HwInfo), "16 GB 内存  ·  1 TB 存储  ·  SM8550");
+    Spec.ItemCount = 5u;
+    SharkyCopyUtf8 (Spec.Items[0].Label, sizeof (Spec.Items[0].Label), "Windows 11");
+    SharkyCopyUtf8 (Spec.Items[0].Subtitle, sizeof (Spec.Items[0].Subtitle), "ARM64 桌面系统 · 471 GB NTFS");
+    Spec.Items[0].Icon = SharkyIconWindows; Spec.Items[0].Role = SharkyRolePrimary; Spec.Items[0].Shortcut = '1';
+    SharkyCopyUtf8 (Spec.Items[1].Label, sizeof (Spec.Items[1].Label), "小米澎湃 OS");
+    SharkyCopyUtf8 (Spec.Items[1].Subtitle, sizeof (Spec.Items[1].Subtitle), "原厂平板系统 · 471 GB");
+    Spec.Items[1].Icon = SharkyIconHyperOs; Spec.Items[1].Role = SharkyRolePrimary; Spec.Items[1].Shortcut = '2';
+    SharkyCopyUtf8 (Spec.Items[2].Label, sizeof (Spec.Items[2].Label), "切换默认系统");
+    Spec.Items[2].Icon = SharkyIconDefault; Spec.Items[2].Role = SharkyRoleUtility;
+    SharkyCopyUtf8 (Spec.Items[3].Label, sizeof (Spec.Items[3].Label), "Fastboot 线刷");
+    Spec.Items[3].Icon = SharkyIconFastboot; Spec.Items[3].Role = SharkyRoleUtility;
+    SharkyCopyUtf8 (Spec.Items[4].Label, sizeof (Spec.Items[4].Label), "关机");
+    Spec.Items[4].Icon = SharkyIconPower; Spec.Items[4].Role = SharkyRoleUtility;
+
+    SHARKY_MENU_LAYOUT L;
+    SharkyMenuRenderRich (&FbInc, &Spec, 0u, 0u, 1000u, "5 秒后自动启动 Windows 11", SHARKY_COL_STATUS_TX, &L);
+
+    /* Countdown tick + status update matches full render bit-for-bit */
+    SHARKY_RECT BarDirty;
+    SharkyMenuUpdateHairline (&FbInc, &L, 0u, 600u, &BarDirty);
+    SharkyDrawStatusStrip (&FbInc, &L, "3 秒后自动启动 Windows 11", SHARKY_COL_STATUS_TX);
+    SharkyMenuRenderRich (&FbRef, &Spec, 0u, 0u, 600u, "3 秒后自动启动 Windows 11", SHARKY_COL_STATUS_TX, NULL);
+    assert (memcmp (Inc, Ref, N * sizeof (uint32_t)) == 0);
+
+    /* Navigate to utility pill (idx=2) & switch default to HyperOS (def=1) matches full render bit-for-bit */
+    SHARKY_RECT IntDirty;
+    SharkyMenuRenderInteractive (&FbInc, &L, 2u, 1u, 0u, "已将 小米澎湃 OS 设为默认启动项", SHARKY_COL_STATUS_OK, &IntDirty);
+    assert (IntDirty.W > 0 && IntDirty.H > 0);
+    SharkyMenuRenderRich (&FbRef, &Spec, 2u, 1u, 0u, "已将 小米澎湃 OS 设为默认启动项", SHARKY_COL_STATUS_OK, NULL);
+    assert (memcmp (Inc, Ref, N * sizeof (uint32_t)) == 0);
+
+    free (Inc);
+    free (Ref);
+    printf ("[PASS] Rich 5-item Hero+Utility dirty-rect parity (countdown + default toggle + utility focus)\n");
   }
   return 0;
 }
