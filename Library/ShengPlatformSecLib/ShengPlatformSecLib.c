@@ -6,9 +6,14 @@
 #include <Library/BaseLib.h>
 #include <Library/MemoryMapLib.h>
 #include "../../Include/ShengBootGuard.h"
+#ifndef SHARKY_UEFI_TYPES
+#define SHARKY_UEFI_TYPES 1
+#endif
+#include "../../Include/ShengHwInfo.h"
 #include "../MemoryMapLib/ShengMemoryMap.h"
 
 extern UINT64 gSecEntryArg0;
+extern VOID ShengGetMemorySummary (OUT SHENG_MEM_SUMMARY *Out);
 
 STATIC VOID
 ShengConfigureSmmuBypassEx (CONST UINT16 *Streams, UINTN Count, UINT32 BankFromTop, UINT32 TargetSctlr)
@@ -197,6 +202,16 @@ PlatformInitialize (VOID)
   DEBUG ((DEBUG_ERROR, "Sheng boot: SDAM 0x04 latch disabled (HyperOS 1/2/3 safe), WDT untouched\n"));
   ShengPrepareMemoryMap ((CONST VOID *)(UINTN)gSecEntryArg0);
   {
+    SHENG_MEM_SUMMARY Summary;
+    ShengGetMemorySummary (&Summary);
+    volatile SHENG_MEM_SUMMARY *HwBlk = (volatile SHENG_MEM_SUMMARY *)(UINTN)SHENG_HW_INFO_PA;
+    CopyMem ((VOID *)(UINTN)HwBlk, &Summary, sizeof (Summary));
+    for (UINTN Off = 0; Off < sizeof (Summary); Off += 64U) {
+      UINTN Addr = (UINTN)(SHENG_HW_INFO_PA + Off);
+      __asm__ volatile ("dc cvac, %0" :: "r" (Addr) : "memory");
+    }
+    __asm__ volatile ("dsb sy" ::: "memory");
+
     EFI_MEMORY_REGION_DESCRIPTOR *Desc = NULL;
     UINT8 DescCnt = 0;
     UINT64 ConvBytes = 0;
@@ -206,7 +221,12 @@ PlatformInitialize (VOID)
         ConvBytes += Desc[I].Length;
       }
     }
-    DEBUG ((DEBUG_ERROR, "[MEMMAP] entries=%u convMiB=%Lu\n", (UINT32)DescCnt, ConvBytes >> 20));
+    CONST CHAR8 *SrcName = (Summary.Source == ShengMemSrcFdt) ? "FDT" :
+                           ((Summary.Source == ShengMemSrcSmem) ? "SMEM" : "STATIC");
+    DEBUG ((DEBUG_ERROR, "[MEMMAP] src=%a fdtRc=%u smemRc=%u sku=%uGB entries=%u convMiB=%Lu top=0x%Lx\n",
+            SrcName, Summary.FdtFailCode, Summary.SmemFailCode,
+            ShengNominalRamGb (Summary.TotalDramBytes),
+            (UINT32)DescCnt, ConvBytes >> 20, Summary.HighBankTop));
     for (UINT8 I = 0; I < DescCnt; I++) {
       if (Desc[I].MemoryType == Conv && Desc[I].ResourceType == SYS_MEM) {
         DEBUG ((DEBUG_ERROR, "[MEMMAP]   Conv[%u]: 0x%Lx - 0x%Lx (%Lu MiB) %a\n",
