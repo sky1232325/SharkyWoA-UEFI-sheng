@@ -204,8 +204,11 @@ PlatformInitialize (VOID)
   {
     SHENG_MEM_SUMMARY Summary;
     ShengGetMemorySummary (&Summary);
-    volatile SHENG_MEM_SUMMARY *HwBlk = (volatile SHENG_MEM_SUMMARY *)(UINTN)SHENG_HW_INFO_PA;
-    CopyMem ((VOID *)(UINTN)HwBlk, &Summary, sizeof (Summary));
+    volatile UINT8 *HwDst = (volatile UINT8 *)(UINTN)SHENG_HW_INFO_PA;
+    CONST UINT8    *HwSrc = (CONST UINT8 *)&Summary;
+    for (UINTN B = 0; B < sizeof (Summary); B++) {
+      HwDst[B] = HwSrc[B];
+    }
     for (UINTN Off = 0; Off < sizeof (Summary); Off += 64U) {
       UINTN Addr = (UINTN)(SHENG_HW_INFO_PA + Off);
       __asm__ volatile ("dc cvac, %0" :: "r" (Addr) : "memory");
