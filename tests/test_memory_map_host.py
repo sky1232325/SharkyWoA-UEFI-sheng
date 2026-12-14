@@ -5,6 +5,7 @@ from __future__ import annotations
 import ctypes
 import struct
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -383,20 +384,21 @@ int run_prepare_case(
 uint32_t host_nominal_ram_gb(uint64_t bytes) { return ShengNominalRamGb(bytes); }
 uint32_t host_nominal_storage_gb(uint64_t bytes) { return ShengNominalStorageGb(bytes); }
 """)
-    lib = work / "mm.dylib"
+    ext = "dylib" if sys.platform == "darwin" else "so"
+    lib_path = work / f"mm.{ext}"
     subprocess.run(
         [
             "clang", "-Wall", "-Wextra", "-Werror",
-            "-fsanitize=undefined", "-fno-sanitize-recover=all",
+            "-fsanitize=undefined", "-fsanitize-trap=undefined",
             "-shared", "-fPIC",
             "-I", str(work),
             "-I", str(MM_DIR),
             "-I", str(INC_DIR),
-            str(harness), "-o", str(lib),
+            str(harness), "-o", str(lib_path),
         ],
         check=True,
     )
-    lib = ctypes.CDLL(str(lib))
+    lib = ctypes.CDLL(str(lib_path))
     lib.host_nominal_ram_gb.argtypes = [ctypes.c_uint64]
     lib.host_nominal_ram_gb.restype = ctypes.c_uint32
     lib.host_nominal_storage_gb.argtypes = [ctypes.c_uint64]
