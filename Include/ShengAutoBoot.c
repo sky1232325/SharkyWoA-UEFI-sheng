@@ -1462,9 +1462,9 @@ ShengFormatCountdownStatus (
 {
   if (Countdown) {
     if (LangEn) {
-      AsciiSPrint (OutBuf, OutCap, "Auto-booting %a in %us  ·  Press any key to cancel", TargetLabel, RemSec);
+      AsciiSPrint (OutBuf, OutCap, "%u sec until %a | Press any key to cancel", RemSec, TargetLabel);
     } else {
-      AsciiSPrint (OutBuf, OutCap, "%u 秒后自动启动 %a  ·  按任意键取消倒计时", RemSec, TargetLabel);
+      AsciiSPrint (OutBuf, OutCap, "%u 秒后自动启动 %a | 按任意键取消", RemSec, TargetLabel);
     }
   } else {
     if (LangEn) {
@@ -1473,6 +1473,37 @@ ShengFormatCountdownStatus (
       AsciiSPrint (OutBuf, OutCap, "已暂停倒计时  ·  请选择要进入的系统");
     }
   }
+}
+
+/* Read live HH:MM wall-clock time from UEFI RTC if initialized (blank if RTC is unset). */
+STATIC VOID
+ShengFormatClockText (
+  IN  BOOLEAN  LangEn,
+  OUT CHAR8   *OutBuf,
+  IN  UINTN    OutCap
+  )
+{
+  if (OutBuf == NULL || OutCap < 6) {
+    return;
+  }
+  OutBuf[0] = '\0';
+  if (gRT == NULL || gRT->GetTime == NULL) {
+    return;
+  }
+  EFI_TIME Now;
+  ZeroMem (&Now, sizeof (Now));
+  if (EFI_ERROR (gRT->GetTime (&Now, NULL))) {
+    return;
+  }
+  if (Now.Year < 2024 || Now.Year > 2099 || Now.Hour >= 24 || Now.Minute >= 60) {
+    return;
+  }
+  UINT32 Hour = (UINT32)Now.Hour;
+  if (!LangEn && Now.TimeZone == EFI_UNSPECIFIED_TIMEZONE) {
+    /* Qualcomm PMIC RTC runs UTC on HyperOS/Android; map to China Standard Time (UTC+8) in zh UI */
+    Hour = (Hour + 8U) % 24U;
+  }
+  AsciiSPrint (OutBuf, OutCap, "%02u:%02u", Hour, (UINT32)Now.Minute);
 }
 
 /* Full-screen GOP Sharky Boot Menu with Hero OS Cards, live RAM/Storage badges,
@@ -1517,6 +1548,7 @@ ShengShowDynamicBootMenu (
   }
 
   SharkyInitMenuSpec (SpecPtr, LangEn ? 1U : 0U);
+  ShengFormatClockText (LangEn, SpecPtr->ClockText, sizeof (SpecPtr->ClockText));
   if (Cfg != NULL && Cfg->Title[0] != '\0') {
     SharkyCopyUtf8 (SpecPtr->Title, sizeof (SpecPtr->Title), Cfg->Title);
   }
@@ -1767,17 +1799,14 @@ ShengShowDynamicBootMenu (
       }
       if (UseGop && ((ElapsedSlices & 1U) == 0U)) {
         UINT32 ProgPermille = ((TotalSlices - ElapsedSlices) * 1000U) / TotalSlices;
-        SHARKY_RECT HairDirty;
-        SharkyMenuUpdateHairline (&Fb, LayoutPtr, Selected, ProgPermille, &HairDirty);
-        ShengPresentMenu (Gop, &Fb, DirectPixels, UseBltOnly, &HairDirty);
-
         UINT32 RemSec = ((TotalSlices - ElapsedSlices) + 19U) / 20U;
         if (RemSec != LastRemSec) {
           LastRemSec = RemSec;
           ShengFormatCountdownStatus (LangEn, TRUE, RemSec, Items[Selected].Label, StatusBuf, sizeof (StatusBuf));
-          SharkyDrawStatusStrip (&Fb, LayoutPtr, StatusBuf, SHARKY_COL_STATUS_TX);
-          ShengPresentMenu (Gop, &Fb, DirectPixels, UseBltOnly, &LayoutPtr->StatusBounds);
         }
+        SHARKY_RECT RingDirty;
+        SharkyMenuUpdateCountdown (&Fb, LayoutPtr, ProgPermille, StatusBuf, SHARKY_COL_STATUS_TX, &RingDirty);
+        ShengPresentMenu (Gop, &Fb, DirectPixels, UseBltOnly, &RingDirty);
       }
     }
   }

@@ -27,17 +27,17 @@ def main() -> int:
 
     im = Image.open(src_path).convert("RGB")
     w, h = im.size
-    # Portrait-aware crop: focus cleanly on face + scarf (top 76% centered square)
-    crop_side = int(min(w, h) * 0.78)
-    cx = w // 2
-    cy = int(h * 0.40)
-    x0 = max(0, min(w - crop_side, cx - crop_side // 2))
-    y0 = max(0, min(h - crop_side, cy - crop_side // 2))
+    # Clean square crop well inside circular portrait border (avoid dark corner vignette)
+    side = min(w, h)
+    margin = int(round(side * 0.045))
+    x0 = (w - side) // 2 + margin
+    y0 = (h - side) // 2 + margin
+    crop_side = side - 2 * margin
     crop = im.crop((x0, y0, x0 + crop_side, y0 + crop_side))
     resized = crop.resize((args.size, args.size), Image.Resampling.LANCZOS)
-    # Subtle contrast & sharpness lift for high-PPI dark obsidian UI
-    resized = ImageEnhance.Contrast(resized).enhance(1.06)
-    resized = ImageEnhance.Sharpness(resized).enhance(1.12)
+    # Subtle contrast & sharpness lift for high-PPI dark starry UI
+    resized = ImageEnhance.Contrast(resized).enhance(1.05)
+    resized = ImageEnhance.Sharpness(resized).enhance(1.10)
 
     pixels = list(resized.getdata())
     rgb565: list[int] = []

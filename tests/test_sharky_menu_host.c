@@ -53,39 +53,37 @@ TestRenderResolution (uint32_t Width, uint32_t Height, uint32_t ExtraStride)
   SharkyMenuRenderFull (&FbBgr, 0u, 800u, &LayoutBgr);
   SharkyMenuRenderFull (&FbRgb, 0u, 800u, &LayoutRgb);
 
-  /* Verify layout invariants (side-by-side Hero in landscape, vertical stack in portrait) */
+  /* Verify layout invariants (vertical stacked wide frosted-glass cards) */
   assert (LayoutBgr.TitleRect.X >= 0 && LayoutBgr.TitleRect.X + LayoutBgr.TitleRect.W <= (int32_t)Width);
   assert (LayoutBgr.CardRect[0].X >= 0 && LayoutBgr.CardRect[0].X + LayoutBgr.CardRect[0].W <= (int32_t)Width);
   assert (LayoutBgr.CardRect[1].X >= 0 && LayoutBgr.CardRect[1].X + LayoutBgr.CardRect[1].W <= (int32_t)Width);
   assert (LayoutBgr.CardRect[1].Y + LayoutBgr.CardRect[1].H <= (int32_t)Height);
-  if (LayoutBgr.HeroMode) {
-    assert (LayoutBgr.CardRect[0].X + LayoutBgr.CardRect[0].W < LayoutBgr.CardRect[1].X);
-    assert (LayoutBgr.CardRect[0].Y == LayoutBgr.CardRect[1].Y);
-  } else {
-    assert (LayoutBgr.CardRect[0].Y + LayoutBgr.CardRect[0].H < LayoutBgr.CardRect[1].Y);
-  }
+  assert (LayoutBgr.CardRect[0].Y + LayoutBgr.CardRect[0].H < LayoutBgr.CardRect[1].Y);
 
   /* Verify BGRX and RGBX produce identical unpacked RGB values at every single pixel */
-  uint32_t NonCanvasCount = 0u;
+  uint32_t NonZeroCount = 0u;
   for (uint32_t y = 0u; y < Height; y++) {
     for (uint32_t x = 0u; x < Width; x++) {
       uint8_t r0, g0, b0, r1, g1, b1;
       SharkyUnpackPixel (SharkyPixelBgrx, BufBgr[(size_t)y * Stride + x], &r0, &g0, &b0);
       SharkyUnpackPixel (SharkyPixelRgbx, BufRgb[(size_t)y * Stride + x], &r1, &g1, &b1);
       assert (r0 == r1 && g0 == g1 && b0 == b1);
-      if (r0 != 0x0Au || g0 != 0x0Du || b0 != 0x13u) {
-        NonCanvasCount++;
+      if (r0 != 0u || g0 != 0u || b0 != 0u) {
+        NonZeroCount++;
       }
     }
   }
-  assert (NonCanvasCount > 1000u);
+  assert (NonZeroCount > (Width * Height) / 2u);
 
-  /* Verify corners are solid matte obsidian canvas (#0A0D13) */
-  uint32_t ExpectedCanvasBgr = SharkyPackHex (SharkyPixelBgrx, SHARKY_COL_CANVAS);
-  assert (BufBgr[0] == ExpectedCanvasBgr);
-  assert (BufBgr[Width - 1u] == ExpectedCanvasBgr);
-  assert (BufBgr[(size_t)(Height - 1u) * Stride] == ExpectedCanvasBgr);
-  assert (BufBgr[(size_t)(Height - 1u) * Stride + (Width - 1u)] == ExpectedCanvasBgr);
+  /* Verify corners match exact bilinear starry-night wallpaper pixels */
+  {
+    int32_t u0, v0;
+    SharkyMapBgCoord256 (Width, Height, 0, 0, &u0, &v0);
+    assert (BufBgr[0] == SharkyPackHex (SharkyPixelBgrx, SharkySampleBgBilinear256 (u0, v0)));
+    SharkyMapBgCoord256 (Width, Height, (int32_t)(Width - 1u), (int32_t)(Height - 1u), &u0, &v0);
+    assert (BufBgr[(size_t)(Height - 1u) * Stride + (Width - 1u)] ==
+            SharkyPackHex (SharkyPixelBgrx, SharkySampleBgBilinear256 (u0, v0)));
+  }
 
   /* Verify dirty-rect card update (sel 0 -> sel 1, hairline off) matches full re-render bit-for-bit! */
   SharkyMenuRenderCards (&FbBgr, &LayoutBgr, 1u, 0u);
@@ -640,13 +638,8 @@ TestSingleSlotDualbootAndMultiOs (void)
 
     SharkyMenuRenderDynamic (&Fb, 3u, Labels3, 0u, 500u, &L3);
     assert (L3.ItemCount == 3u);
-    if (L3.HeroMode) {
-      assert (L3.CardRect[0].X + L3.CardRect[0].W < L3.CardRect[1].X);
-      assert (L3.CardRect[1].X + L3.CardRect[1].W < L3.CardRect[2].X);
-    } else {
-      assert (L3.CardRect[0].Y + L3.CardRect[0].H < L3.CardRect[1].Y);
-      assert (L3.CardRect[1].Y + L3.CardRect[1].H < L3.CardRect[2].Y);
-    }
+    assert (L3.CardRect[0].Y + L3.CardRect[0].H < L3.CardRect[1].Y);
+    assert (L3.CardRect[1].Y + L3.CardRect[1].H < L3.CardRect[2].Y);
     assert (L3.CardRect[2].Y + L3.CardRect[2].H <= (int32_t)H);
     SharkyMenuRenderCards (&Fb, &L3, 2u, 0u);
     SharkyMenuRenderDynamic (&FbRef, 3u, Labels3, 2u, 0u, NULL);
@@ -703,9 +696,10 @@ main (int argc, char **argv)
 
   char PathBuf[1024];
 
-  /* Scene A: 12 GB + 512 GB Chinese Hero 2-col + 3 utility pills (Windows 11 selected, 72% countdown) */
+  /* Scene A: 12 GB + 512 GB Chinese Starry-Night Glassmorphic UI (Windows 11 selected, 5s circular countdown) */
   SHARKY_MENU_SPEC SpecZh12;
   SharkyInitMenuSpec (&SpecZh12, 0u);
+  SharkyCopyUtf8 (SpecZh12.ClockText, sizeof (SpecZh12.ClockText), "20:34");
   SharkyCopyUtf8 (SpecZh12.HwInfo, sizeof (SpecZh12.HwInfo), "小米平板 6S Pro  ·  12 GB 内存  ·  512 GB 存储  ·  SM8550");
   SpecZh12.ItemCount = 5u;
   SharkyCopyUtf8 (SpecZh12.Items[0].Label, sizeof (SpecZh12.Items[0].Label), "Windows 11");
@@ -723,16 +717,16 @@ main (int argc, char **argv)
 
   SHARKY_MENU_LAYOUT LayoutZh12;
   SharkyMenuRenderRich (
-    &Fb, &SpecZh12, 0u, 0u, 720u,
-    "4 秒后自动启动 Windows 11  ·  按任意键取消倒计时",
+    &Fb, &SpecZh12, 0u, 0u, 820u,
+    "5 秒后自动启动 Windows 11 | 按任意键取消",
     SHARKY_COL_STATUS_TX,
     &LayoutZh12
     );
-  assert (LayoutZh12.HeroMode == 1u && LayoutZh12.PrimaryCount == 2u && LayoutZh12.UtilityCount == 3u);
+  assert (LayoutZh12.PrimaryCount == 2u && LayoutZh12.UtilityCount == 3u);
   snprintf (PathBuf, sizeof (PathBuf), "%s/preview_12g_512g_zh.ppm", OutDir);
   WritePpm (PathBuf, &Fb);
 
-  /* Scene B: 16 GB + 1 TB Chinese Hero (HyperOS selected & set as default, toast displayed) */
+  /* Scene B: 16 GB + 1 TB Chinese (HyperOS selected & set as default, toast displayed) */
   SHARKY_MENU_SPEC SpecZh16 = SpecZh12;
   SharkyCopyUtf8 (SpecZh16.HwInfo, sizeof (SpecZh16.HwInfo), "小米平板 6S Pro  ·  16 GB 内存  ·  1 TB 存储  ·  SM8550");
   SharkyCopyUtf8 (SpecZh16.Items[0].Subtitle, sizeof (SpecZh16.Items[0].Subtitle), "ARM64 桌面系统 · 471 GB NTFS");
@@ -746,9 +740,10 @@ main (int argc, char **argv)
   snprintf (PathBuf, sizeof (PathBuf), "%s/preview_16g_1tb_zh_hyperos.ppm", OutDir);
   WritePpm (PathBuf, &Fb);
 
-  /* Scene C: 16 GB + 1 TB English Hero */
+  /* Scene C: 16 GB + 1 TB English */
   SHARKY_MENU_SPEC SpecEn16;
   SharkyInitMenuSpec (&SpecEn16, 1u);
+  SharkyCopyUtf8 (SpecEn16.ClockText, sizeof (SpecEn16.ClockText), "20:34");
   SharkyCopyUtf8 (SpecEn16.HwInfo, sizeof (SpecEn16.HwInfo), "Xiaomi Pad 6S Pro  ·  16 GB RAM  ·  1 TB Storage  ·  SM8550");
   SpecEn16.ItemCount = 5u;
   SharkyCopyUtf8 (SpecEn16.Items[0].Label, sizeof (SpecEn16.Items[0].Label), "Windows 11");
@@ -765,7 +760,7 @@ main (int argc, char **argv)
   SpecEn16.Items[4].Icon = SharkyIconPower; SpecEn16.Items[4].Role = SharkyRoleUtility;
   SharkyMenuRenderRich (
     &Fb, &SpecEn16, 0u, 0u, 850u,
-    "Auto-booting Windows 11 in 4s  ·  Press any key to cancel",
+    "4 sec until Windows 11 | Press any key to cancel",
     SHARKY_COL_STATUS_TX,
     NULL
     );
@@ -801,7 +796,7 @@ main (int argc, char **argv)
       memcpy (Pre, Inc, N * sizeof (uint32_t));
       SHARKY_RECT Dirty;
       SharkyMenuUpdateHairline (&FbInc, &L, 0u, Progs[pi], &Dirty);
-      assert (Dirty.W > 0 && Dirty.H > 0 && Dirty.H <= 16);
+      assert (Dirty.W > 0 && Dirty.H > 0 && Dirty.H <= 128);
       SharkyMenuRenderFull (&FbRef, 0u, Progs[pi], NULL);
       for (uint32_t y = 0u; y < TH; y++) {
         for (uint32_t x = 0u; x < TW; x++) {
@@ -821,8 +816,8 @@ main (int argc, char **argv)
     printf ("[PASS] SharkyMenuUpdateHairline() pixel-exact & zero out-of-rect writes\n");
   }
 
-  /* Verify SharkyMenuRenderInteractive() + SharkyMenuUpdateHairline() + SharkyDrawStatusStrip()
-   * on the full 5-item bilingual Hero + Utility layout (exact pixel parity vs full render!) */
+  /* Verify SharkyMenuRenderInteractive() + SharkyMenuUpdateCountdown()
+   * on the full 5-item bilingual glassmorphic layout (exact pixel parity vs full render!) */
   {
     const uint32_t TW = 1524u, TH = 1016u;
     size_t N = (size_t)TW * (size_t)TH;
@@ -834,6 +829,7 @@ main (int argc, char **argv)
 
     SHARKY_MENU_SPEC Spec;
     SharkyInitMenuSpec (&Spec, 0u);
+    SharkyCopyUtf8 (Spec.ClockText, sizeof (Spec.ClockText), "20:34");
     SharkyCopyUtf8 (Spec.HwInfo, sizeof (Spec.HwInfo), "16 GB 内存  ·  1 TB 存储  ·  SM8550");
     Spec.ItemCount = 5u;
     SharkyCopyUtf8 (Spec.Items[0].Label, sizeof (Spec.Items[0].Label), "Windows 11");
@@ -850,16 +846,16 @@ main (int argc, char **argv)
     Spec.Items[4].Icon = SharkyIconPower; Spec.Items[4].Role = SharkyRoleUtility;
 
     SHARKY_MENU_LAYOUT L;
-    SharkyMenuRenderRich (&FbInc, &Spec, 0u, 0u, 1000u, "5 秒后自动启动 Windows 11", SHARKY_COL_STATUS_TX, &L);
+    SharkyMenuRenderRich (&FbInc, &Spec, 0u, 0u, 1000u, "5 秒后自动启动 Windows 11 | 按任意键取消", SHARKY_COL_STATUS_TX, &L);
 
-    /* Countdown tick + status update matches full render bit-for-bit */
-    SHARKY_RECT BarDirty;
-    SharkyMenuUpdateHairline (&FbInc, &L, 0u, 600u, &BarDirty);
-    SharkyDrawStatusStrip (&FbInc, &L, "3 秒后自动启动 Windows 11", SHARKY_COL_STATUS_TX);
-    SharkyMenuRenderRich (&FbRef, &Spec, 0u, 0u, 600u, "3 秒后自动启动 Windows 11", SHARKY_COL_STATUS_TX, NULL);
+    /* Countdown tick + circular ring + status update matches full render bit-for-bit */
+    SHARKY_RECT RingDirty;
+    SharkyMenuUpdateCountdown (&FbInc, &L, 600u, "3 秒后自动启动 Windows 11 | 按任意键取消", SHARKY_COL_STATUS_TX, &RingDirty);
+    assert (RingDirty.W > 0 && RingDirty.H > 0);
+    SharkyMenuRenderRich (&FbRef, &Spec, 0u, 0u, 600u, "3 秒后自动启动 Windows 11 | 按任意键取消", SHARKY_COL_STATUS_TX, NULL);
     assert (memcmp (Inc, Ref, N * sizeof (uint32_t)) == 0);
 
-    /* Navigate to utility pill (idx=2) & switch default to HyperOS (def=1) matches full render bit-for-bit */
+    /* Navigate to utility capsule segment (idx=2) & switch default to HyperOS (def=1) matches full render bit-for-bit */
     SHARKY_RECT IntDirty;
     SharkyMenuRenderInteractive (&FbInc, &L, 2u, 1u, 0u, "已将 小米澎湃 OS 设为默认启动项", SHARKY_COL_STATUS_OK, &IntDirty);
     assert (IntDirty.W > 0 && IntDirty.H > 0);
@@ -868,7 +864,7 @@ main (int argc, char **argv)
 
     free (Inc);
     free (Ref);
-    printf ("[PASS] Rich 5-item Hero+Utility dirty-rect parity (countdown + default toggle + utility focus)\n");
+    printf ("[PASS] Rich 5-item Glassmorphic+Utility dirty-rect parity (countdown ring + default toggle + utility focus)\n");
   }
   return 0;
 }

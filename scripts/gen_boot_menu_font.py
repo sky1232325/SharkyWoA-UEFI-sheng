@@ -27,7 +27,7 @@ ASCII_LAST = 0x7E
 # Curated CJK + typography punctuation baked for native 1:1 crisp rendering
 LARGE_EXTRA_CHARS = (
     "·—…→：（）"
-    "幻梦小米平板系统启动引导管理双器菜单"
+    "幻梦选择小米平板系统启动引导管理双器菜单"
     "澎湃安卓桌面通用原厂"
     "模式线刷关机重启默认切换"
 )
@@ -37,9 +37,9 @@ SMALL_EXTRA_CHARS = (
     + "自定义当前已选中"
     + "内存存储空间分区硬件检测自适应"
     + "秒后自动按任意键取消倒计时"
-    + "暂停请选择要进入的项"
+    + "暂停请要进入的项"
     + "将设为保存配置成功失败未找到"
-    + "音量方向电源回车确认数字直选语言"
+    + "音量方向电源回车确认数字直快速语言"
     + "正在进入恢复"
 )
 
@@ -323,7 +323,7 @@ def emit_atlas_c(prefix: str, atlas: dict, desc: str) -> list[str]:
 def main() -> int:
     ap = argparse.ArgumentParser(description="Generate bilingual CJK+ASCII RLE font header for Sharky Boot Menu")
     ap.add_argument("--font", type=str, default=None, help="Path to CJK+Latin UI font (.ttc/.ttf/.otf)")
-    ap.add_argument("--lg-size", type=int, default=64, help="Large atlas pixel size (default: 64)")
+    ap.add_argument("--lg-size", type=int, default=82, help="Large atlas pixel size (default: 82)")
     ap.add_argument("--sm-size", type=int, default=34, help="Small/UI atlas pixel size (default: 34)")
     args = ap.parse_args()
 
