@@ -27,7 +27,7 @@ ASCII_LAST = 0x7E
 # Curated CJK + typography punctuation baked for native 1:1 crisp rendering
 LARGE_EXTRA_CHARS = (
     "·—…→：（）"
-    "小米平板系统启动引导管理双器菜单"
+    "幻梦小米平板系统启动引导管理双器菜单"
     "澎湃安卓桌面通用原厂"
     "模式线刷关机重启默认切换"
 )

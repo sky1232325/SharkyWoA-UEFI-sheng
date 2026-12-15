@@ -391,6 +391,7 @@ jobs:
           shutil.copy2("winuefi/Include/BootResetCore.h", pbm_dir / "BootResetCore.h")
           shutil.copy2("winuefi/Include/ShengHwInfo.h", pbm_dir / "ShengHwInfo.h")
           shutil.copy2("winuefi/Include/SharkyBootMenuFont.h", pbm_dir / "SharkyBootMenuFont.h")
+          shutil.copy2("winuefi/Include/SharkyBootMenuBrand.h", pbm_dir / "SharkyBootMenuBrand.h")
           shutil.copy2("winuefi/Include/SharkyBootMenu.h", pbm_dir / "SharkyBootMenu.h")
           shutil.copy2("winuefi/Include/SharkyBootConfig.h", pbm_dir / "SharkyBootConfig.h")
           shutil.copy2("winuefi/Include/SharkySlotCore.h", pbm_dir / "SharkySlotCore.h")

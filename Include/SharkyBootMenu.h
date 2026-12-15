@@ -19,6 +19,7 @@
 #define SHARKY_BOOT_MENU_H
 
 #include "SharkyBootMenuFont.h"
+#include "SharkyBootMenuBrand.h"
 
 #define SHARKY_MENU_ITEM_COUNT  2u  /* Legacy default count */
 #define SHARKY_MENU_MAX_ITEMS   8u  /* Up to 5 primary OSes + 3 utility pills */
@@ -118,6 +119,7 @@ typedef struct {
   sharky_u32  HeroMode;      /* 1 = side-by-side 2/3-col Hero cards, 0 = vertical stack */
   sharky_u32  LangEn;
   SHARKY_MENU_SPEC Spec;     /* Saved copy so legacy wrappers work seamlessly */
+  SHARKY_RECT AvatarRect;
   SHARKY_RECT TitleRect;
   SHARKY_RECT HwPillRect;
   SHARKY_RECT CardRect[SHARKY_MENU_MAX_ITEMS];
@@ -975,6 +977,147 @@ SharkyDrawVectorIcon (
   }
 }
 
+/* ---------- Brand Avatar (RGB565 + Analytical Circular SDF) & Snow Atmosphere ---------- */
+
+static inline sharky_u32
+SharkyUnpackRgb565 (sharky_u16 P)
+{
+  sharky_u32 R = (sharky_u32)((P >> 11) & 0x1Fu);
+  sharky_u32 G = (sharky_u32)((P >> 5)  & 0x3Fu);
+  sharky_u32 B = (sharky_u32)(P         & 0x1Fu);
+  R = (R << 3) | (R >> 2);
+  G = (G << 2) | (G >> 4);
+  B = (B << 3) | (B >> 2);
+  return (R << 16) | (G << 8) | B;
+}
+
+static inline void
+SharkyDrawBrandAvatar (
+  const SHARKY_FB *Fb,
+  sharky_i32       X,
+  sharky_i32       Y,
+  sharky_i32       Diam,
+  sharky_u32       ScaleNum,
+  sharky_u32       ScaleDen
+  )
+{
+  if (Fb == NULL || Fb->Pixels == NULL || Diam < 16) {
+    return;
+  }
+  sharky_i64 Cx256 = ((sharky_i64)X * 2 + (sharky_i64)Diam) << 7;
+  sharky_i64 Cy256 = ((sharky_i64)Y * 2 + (sharky_i64)Diam) << 7;
+  sharky_i64 Rad256 = (sharky_i64)Diam << 7;
+  sharky_i64 RimW256 = SharkyScaleI32 (3 * 256, ScaleNum, ScaleDen);
+  if (RimW256 < 384) { RimW256 = 384; }
+  sharky_i64 HaloW256 = SharkyScaleI32 (7 * 256, ScaleNum, ScaleDen);
+  sharky_i32 Pad = (sharky_i32)((HaloW256 >> 8) + 3);
+
+  sharky_i32 X0 = X - Pad;
+  sharky_i32 Y0 = Y - Pad;
+  sharky_i32 X1 = X + Diam + Pad;
+  sharky_i32 Y1 = Y + Diam + Pad;
+  if (X0 < 0) { X0 = 0; }
+  if (Y0 < 0) { Y0 = 0; }
+  if (X1 > (sharky_i32)Fb->Width)  { X1 = (sharky_i32)Fb->Width; }
+  if (Y1 > (sharky_i32)Fb->Height) { Y1 = (sharky_i32)Fb->Height; }
+
+  const sharky_u32 SrcSz = SHARKY_BRAND_AVATAR_SIZE;
+  for (sharky_i32 Py = Y0; Py < Y1; Py++) {
+    sharky_u32 *Row = Fb->Pixels + (sharky_usize)Py * (sharky_usize)Fb->Stride;
+    sharky_i64 Dy = (((sharky_i64)Py << 8) + 128) - Cy256;
+    sharky_u32 Sy = 0u;
+    if (Py >= Y && Py < Y + Diam) {
+      Sy = (sharky_u32)(((sharky_u64)(Py - Y) * SrcSz) / (sharky_u64)Diam);
+      if (Sy >= SrcSz) { Sy = SrcSz - 1u; }
+    }
+    for (sharky_i32 Px = X0; Px < X1; Px++) {
+      sharky_i64 Dx = (((sharky_i64)Px << 8) + 128) - Cx256;
+      sharky_i64 Dist = (sharky_i64)SharkyISqrt64 ((sharky_u64)(Dx * Dx) + (sharky_u64)(Dy * Dy)) - Rad256;
+      if (Dist > HaloW256 + 256) {
+        continue;
+      }
+      sharky_u32 Col = Row[Px];
+      /* Soft outer icy-slate halo ring */
+      if (Dist > 0 && HaloW256 > 0) {
+        sharky_i64 HaloCov = ((HaloW256 - Dist) * 72) / HaloW256;
+        if (HaloCov > 0) {
+          if (HaloCov > 72) { HaloCov = 72; }
+          Col = SharkyBlendRgb (Fb->Format, Col, 0x6A84A8u, (sharky_u32)HaloCov);
+        }
+      }
+      sharky_i32 OuterCov = SharkyClampCov255 (Dist);
+      if (OuterCov > 0) {
+        /* Crisp silver-ice border rim */
+        Col = SharkyBlendRgb (Fb->Format, Col, 0xAEBFD8u, (sharky_u32)OuterCov);
+        sharky_i32 InnerCov = SharkyClampCov255 (Dist + RimW256);
+        if (InnerCov > 0 && Px >= X && Px < X + Diam && Py >= Y && Py < Y + Diam) {
+          sharky_u32 Sx = (sharky_u32)(((sharky_u64)(Px - X) * SrcSz) / (sharky_u64)Diam);
+          if (Sx >= SrcSz) { Sx = SrcSz - 1u; }
+          sharky_u32 ImgHex = SharkyUnpackRgb565 (gSharkyBrandAvatar[Sy * SrcSz + Sx]);
+          Col = SharkyBlendRgb (Fb->Format, Col, ImgHex, (sharky_u32)InnerCov);
+        }
+      }
+      Row[Px] = Col;
+    }
+  }
+}
+
+/* Subtle winter snow-mote ambient accents echoing the creator avatar (strictly in empty upper margins). */
+static inline void
+SharkyDrawSnowAtmosphere (
+  const SHARKY_FB          *Fb,
+  const SHARKY_MENU_LAYOUT *L
+  )
+{
+  if (Fb == NULL || Fb->Pixels == NULL || L == NULL || Fb->Width < 640u || Fb->Height < 480u) {
+    return;
+  }
+  /* Normalized (X‰, Y‰, RadiusPx@ref, Alpha255) strictly in upper-left & upper-right sky corners */
+  static const sharky_u16 kMotes[18][4] = {
+    {  58u,  68u, 4u, 72u }, { 112u, 134u, 3u, 52u }, { 174u,  86u, 2u, 44u },
+    { 238u, 152u, 3u, 60u }, {  84u, 212u, 2u, 38u }, { 154u, 246u, 4u, 56u },
+    { 294u,  94u, 2u, 42u }, { 346u, 178u, 3u, 46u }, {  42u, 298u, 3u, 42u },
+    { 942u,  74u, 4u, 70u }, { 886u, 138u, 3u, 54u }, { 824u,  84u, 2u, 44u },
+    { 762u, 156u, 3u, 58u }, { 916u, 218u, 2u, 38u }, { 848u, 254u, 4u, 56u },
+    { 708u,  98u, 2u, 40u }, { 656u, 184u, 3u, 46u }, { 958u, 306u, 3u, 42u },
+  };
+  for (sharky_u32 m = 0u; m < 18u; m++) {
+    sharky_i32 Cx = (sharky_i32)(((sharky_u64)Fb->Width  * kMotes[m][0]) / 1000u);
+    sharky_i32 Cy = (sharky_i32)(((sharky_u64)Fb->Height * kMotes[m][1]) / 1000u);
+    sharky_i32 R  = SharkyScaleI32 ((sharky_i32)kMotes[m][2], L->ScaleNum, L->ScaleDen);
+    if (R < 1) { R = 1; }
+    /* Guarantee zero overlap with CardsBounds, StatusBounds, AvatarRect, TitleRect, or HwPillRect */
+    sharky_i32 Margin = R + 6;
+    if (Cy + Margin >= L->CardsBounds.Y && Cx + Margin >= L->CardsBounds.X &&
+        Cx - Margin <= L->CardsBounds.X + L->CardsBounds.W) {
+      continue;
+    }
+    if (Cx + Margin >= L->AvatarRect.X - 16 && Cx - Margin <= L->AvatarRect.X + L->AvatarRect.W + 16 &&
+        Cy + Margin >= L->AvatarRect.Y - 16 && Cy - Margin <= L->HwPillRect.Y + L->HwPillRect.H + 16) {
+      continue;
+    }
+    sharky_i64 Cx256 = ((sharky_i64)Cx << 8) + 128;
+    sharky_i64 Cy256 = ((sharky_i64)Cy << 8) + 128;
+    sharky_i64 R256  = (sharky_i64)R << 8;
+    sharky_u32 Alpha = kMotes[m][3];
+    for (sharky_i32 Py = Cy - R - 2; Py <= Cy + R + 2; Py++) {
+      if (Py < 0 || Py >= (sharky_i32)Fb->Height) { continue; }
+      sharky_u32 *Row = Fb->Pixels + (sharky_usize)Py * (sharky_usize)Fb->Stride;
+      sharky_i64 Dy = (((sharky_i64)Py << 8) + 128) - Cy256;
+      for (sharky_i32 Px = Cx - R - 2; Px <= Cx + R + 2; Px++) {
+        if (Px < 0 || Px >= (sharky_i32)Fb->Width) { continue; }
+        sharky_i64 Dx = (((sharky_i64)Px << 8) + 128) - Cx256;
+        sharky_i64 Dist = (sharky_i64)SharkyISqrt64 ((sharky_u64)(Dx * Dx) + (sharky_u64)(Dy * Dy)) - R256;
+        sharky_i32 Cov = SharkyClampCov255 (Dist);
+        if (Cov > 0) {
+          sharky_u32 EffA = ((sharky_u32)Cov * Alpha + 127u) / 255u;
+          Row[Px] = SharkyBlendRgb (Fb->Format, Row[Px], 0xD8E4F8u, EffA);
+        }
+      }
+    }
+  }
+}
+
 /* ---------- Layout Computation ---------- */
 
 static inline void
@@ -984,13 +1127,13 @@ SharkyInitMenuSpec (SHARKY_MENU_SPEC *Spec, sharky_u32 LangEn)
   Spec->LangEn = LangEn ? 1u : 0u;
   Spec->ItemCount = 0u;
   if (Spec->LangEn) {
-    SharkyCopyUtf8 (Spec->Title, sizeof (Spec->Title), "Xiaomi Pad 6S Pro · Boot Manager");
-    SharkyCopyUtf8 (Spec->HwInfo, sizeof (Spec->HwInfo), "SM8550 · Adaptive Dual-Boot");
+    SharkyCopyUtf8 (Spec->Title, sizeof (Spec->Title), "幻梦OuO · Boot Manager");
+    SharkyCopyUtf8 (Spec->HwInfo, sizeof (Spec->HwInfo), "Xiaomi Pad 6S Pro  ·  SM8550");
     SharkyCopyUtf8 (Spec->FooterHint, sizeof (Spec->FooterHint),
       "Vol / Arrows Navigate   ·   Power / Enter Boot   ·   1-2 Quick Select   ·   D Set Default");
   } else {
-    SharkyCopyUtf8 (Spec->Title, sizeof (Spec->Title), "小米平板 6S Pro · 系统启动引导");
-    SharkyCopyUtf8 (Spec->HwInfo, sizeof (Spec->HwInfo), "SM8550 · 自适应双系统引导");
+    SharkyCopyUtf8 (Spec->Title, sizeof (Spec->Title), "幻梦OuO · 系统启动引导");
+    SharkyCopyUtf8 (Spec->HwInfo, sizeof (Spec->HwInfo), "小米平板 6S Pro  ·  SM8550");
     SharkyCopyUtf8 (Spec->FooterHint, sizeof (Spec->FooterHint),
       "音量键 / 方向键 切换   ·   电源键 / 回车 确认   ·   1-2 直选   ·   D 设为默认");
   }
@@ -1080,11 +1223,12 @@ SharkyComputeLayoutRich (
   sharky_u32 RefUtilH   = (UtilityCount > 0u) ? 92u : 0u;
   sharky_u32 RefUtilGap = (UtilityCount > 0u) ? 60u : 0u;
 
-  /* Reference vertical composition (target total ~1680px inside 2032px canvas) */
-  sharky_u32 RefHeaderH = 196u; /* Title + gap + HwPill */
-  sharky_u32 RefStatusH = 96u;
-  sharky_u32 RefFooterH = 148u;
-  sharky_u32 RefTotalH  = RefHeaderH + 84u + RefPrimaryTotalH + RefUtilGap + RefUtilH + 64u + RefStatusH + 72u + RefFooterH;
+  /* Reference vertical composition (Avatar + Title + HwPill + Hero Cards + Util + Status + Footer) */
+  sharky_u32 RefAvatarSz = 160u;
+  sharky_u32 RefHeaderH  = RefAvatarSz + 34u + 74u + 28u + 60u; /* Avatar + Title + HwPill */
+  sharky_u32 RefStatusH  = 72u;
+  sharky_u32 RefFooterH  = 112u;
+  sharky_u32 RefTotalH   = RefHeaderH + 68u + RefPrimaryTotalH + RefUtilGap + RefUtilH + 54u + RefStatusH + 58u + RefFooterH;
 
   if (Width > 0u && RefStageW > 0u) {
     sharky_u64 MaxScaleH = ((sharky_u64)Width * 88u * ScaleDen) / (100u * (sharky_u64)RefStageW);
@@ -1099,29 +1243,37 @@ SharkyComputeLayoutRich (
   Out->ScaleNum = ScaleNum;
   Out->ScaleDen = ScaleDen;
 
-  sharky_i32 TitleH     = SharkyScaleI32 (76, ScaleNum, ScaleDen);
-  sharky_i32 HwPillH    = SharkyScaleI32 (62, ScaleNum, ScaleDen);
-  sharky_i32 HwGap      = SharkyScaleI32 (34, ScaleNum, ScaleDen);
-  sharky_i32 StageGap   = SharkyScaleI32 (84, ScaleNum, ScaleDen);
-  sharky_i32 UtilGap    = (UtilityCount > 0u) ? SharkyScaleI32 (60, ScaleNum, ScaleDen) : 0;
-  sharky_i32 UtilH      = (UtilityCount > 0u) ? SharkyScaleI32 (92, ScaleNum, ScaleDen) : 0;
-  sharky_i32 StatusGap  = SharkyScaleI32 (64, ScaleNum, ScaleDen);
-  sharky_i32 StatusH    = SharkyScaleI32 (72, ScaleNum, ScaleDen);
-  sharky_i32 FooterGap  = SharkyScaleI32 (76, ScaleNum, ScaleDen);
-  sharky_i32 FooterH    = SharkyScaleI32 (92, ScaleNum, ScaleDen);
+  sharky_i32 AvatarSz   = SharkyScaleI32 ((sharky_i32)RefAvatarSz, ScaleNum, ScaleDen);
+  sharky_i32 AvatarGap  = SharkyScaleI32 (34, ScaleNum, ScaleDen);
+  sharky_i32 TitleH     = SharkyScaleI32 (74, ScaleNum, ScaleDen);
+  sharky_i32 HwPillH    = SharkyScaleI32 (60, ScaleNum, ScaleDen);
+  sharky_i32 HwGap      = SharkyScaleI32 (28, ScaleNum, ScaleDen);
+  sharky_i32 StageGap   = SharkyScaleI32 (68, ScaleNum, ScaleDen);
+  sharky_i32 UtilGap    = (UtilityCount > 0u) ? SharkyScaleI32 (52, ScaleNum, ScaleDen) : 0;
+  sharky_i32 UtilH      = (UtilityCount > 0u) ? SharkyScaleI32 (90, ScaleNum, ScaleDen) : 0;
+  sharky_i32 StatusGap  = SharkyScaleI32 (54, ScaleNum, ScaleDen);
+  sharky_i32 StatusH    = SharkyScaleI32 (68, ScaleNum, ScaleDen);
+  sharky_i32 FooterGap  = SharkyScaleI32 (58, ScaleNum, ScaleDen);
+  sharky_i32 FooterH    = SharkyScaleI32 (86, ScaleNum, ScaleDen);
   sharky_i32 PrimaryH   = SharkyScaleI32 ((sharky_i32)RefPrimaryTotalH, ScaleNum, ScaleDen);
 
-  sharky_i32 ContentH = TitleH + HwGap + HwPillH + StageGap + PrimaryH + UtilGap + UtilH + StatusGap + StatusH + FooterGap + FooterH;
+  sharky_i32 ContentH = AvatarSz + AvatarGap + TitleH + HwGap + HwPillH + StageGap + PrimaryH + UtilGap + UtilH + StatusGap + StatusH + FooterGap + FooterH;
   sharky_i32 TopY = ((sharky_i32)Height - ContentH) / 2;
-  if (TopY < SharkyScaleI32 (40, ScaleNum, ScaleDen)) {
-    TopY = SharkyScaleI32 (40, ScaleNum, ScaleDen);
+  if (TopY < SharkyScaleI32 (32, ScaleNum, ScaleDen)) {
+    TopY = SharkyScaleI32 (32, ScaleNum, ScaleDen);
   }
+
+  /* Brand Avatar rect */
+  Out->AvatarRect.X = ((sharky_i32)Width - AvatarSz) / 2;
+  Out->AvatarRect.Y = TopY;
+  Out->AvatarRect.W = AvatarSz;
+  Out->AvatarRect.H = AvatarSz;
 
   /* Header Title rect */
   sharky_i32 MaxTitleW = (sharky_i32)Width - SharkyScaleI32 (160, ScaleNum, ScaleDen);
   if (MaxTitleW < 64) { MaxTitleW = (sharky_i32)Width; }
   Out->TitleRect.X = ((sharky_i32)Width - MaxTitleW) / 2;
-  Out->TitleRect.Y = TopY;
+  Out->TitleRect.Y = Out->AvatarRect.Y + Out->AvatarRect.H + AvatarGap;
   Out->TitleRect.W = MaxTitleW;
   Out->TitleRect.H = TitleH;
 
@@ -1591,10 +1743,14 @@ SharkyMenuRenderRich (
   SHARKY_MENU_LAYOUT *L = (OutLayout != NULL) ? OutLayout : &Local;
   SharkyComputeLayoutRich (Fb->Width, Fb->Height, Spec, L);
 
-  /* 1. Fill canvas with solid matte obsidian */
+  /* 1. Fill canvas with solid matte obsidian + subtle upper-corner winter snow motes */
   SharkyFillRectSolid (Fb, 0, 0, (sharky_i32)Fb->Width, (sharky_i32)Fb->Height, SHARKY_COL_CANVAS);
+  SharkyDrawSnowAtmosphere (Fb, L);
 
-  /* 2. Render bilingual Semibold main title */
+  /* 2. Render framed circular creator IP avatar (幻梦OuO) */
+  SharkyDrawBrandAvatar (Fb, L->AvatarRect.X, L->AvatarRect.Y, L->AvatarRect.W, L->ScaleNum, L->ScaleDen);
+
+  /* 3. Render bilingual Semibold main title */
   SharkyDrawUtf8Text (Fb, &gSharkyFontLg, L->Spec.Title, L->TitleRect.X,
                       L->TitleRect.Y + L->TitleRect.H / 2, L->TitleRect.W, 1u,
                       L->ScaleNum, L->ScaleDen, SHARKY_COL_TITLE);

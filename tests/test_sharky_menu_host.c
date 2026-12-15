@@ -706,7 +706,7 @@ main (int argc, char **argv)
   /* Scene A: 12 GB + 512 GB Chinese Hero 2-col + 3 utility pills (Windows 11 selected, 72% countdown) */
   SHARKY_MENU_SPEC SpecZh12;
   SharkyInitMenuSpec (&SpecZh12, 0u);
-  SharkyCopyUtf8 (SpecZh12.HwInfo, sizeof (SpecZh12.HwInfo), "12 GB 内存  ·  512 GB 存储  ·  SM8550");
+  SharkyCopyUtf8 (SpecZh12.HwInfo, sizeof (SpecZh12.HwInfo), "小米平板 6S Pro  ·  12 GB 内存  ·  512 GB 存储  ·  SM8550");
   SpecZh12.ItemCount = 5u;
   SharkyCopyUtf8 (SpecZh12.Items[0].Label, sizeof (SpecZh12.Items[0].Label), "Windows 11");
   SharkyCopyUtf8 (SpecZh12.Items[0].Subtitle, sizeof (SpecZh12.Items[0].Subtitle), "ARM64 桌面系统 · 238 GB NTFS");
@@ -734,7 +734,7 @@ main (int argc, char **argv)
 
   /* Scene B: 16 GB + 1 TB Chinese Hero (HyperOS selected & set as default, toast displayed) */
   SHARKY_MENU_SPEC SpecZh16 = SpecZh12;
-  SharkyCopyUtf8 (SpecZh16.HwInfo, sizeof (SpecZh16.HwInfo), "16 GB 内存  ·  1 TB 存储  ·  SM8550");
+  SharkyCopyUtf8 (SpecZh16.HwInfo, sizeof (SpecZh16.HwInfo), "小米平板 6S Pro  ·  16 GB 内存  ·  1 TB 存储  ·  SM8550");
   SharkyCopyUtf8 (SpecZh16.Items[0].Subtitle, sizeof (SpecZh16.Items[0].Subtitle), "ARM64 桌面系统 · 471 GB NTFS");
   SharkyCopyUtf8 (SpecZh16.Items[1].Subtitle, sizeof (SpecZh16.Items[1].Subtitle), "原厂平板系统 · 471 GB");
   SharkyMenuRenderRich (
@@ -749,7 +749,7 @@ main (int argc, char **argv)
   /* Scene C: 16 GB + 1 TB English Hero */
   SHARKY_MENU_SPEC SpecEn16;
   SharkyInitMenuSpec (&SpecEn16, 1u);
-  SharkyCopyUtf8 (SpecEn16.HwInfo, sizeof (SpecEn16.HwInfo), "16 GB RAM  ·  1 TB Storage  ·  SM8550");
+  SharkyCopyUtf8 (SpecEn16.HwInfo, sizeof (SpecEn16.HwInfo), "Xiaomi Pad 6S Pro  ·  16 GB RAM  ·  1 TB Storage  ·  SM8550");
   SpecEn16.ItemCount = 5u;
   SharkyCopyUtf8 (SpecEn16.Items[0].Label, sizeof (SpecEn16.Items[0].Label), "Windows 11");
   SharkyCopyUtf8 (SpecEn16.Items[0].Subtitle, sizeof (SpecEn16.Items[0].Subtitle), "ARM64 Desktop · 471 GB NTFS");

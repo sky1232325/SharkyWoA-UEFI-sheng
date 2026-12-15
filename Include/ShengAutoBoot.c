@@ -1532,15 +1532,15 @@ ShengShowDynamicBootMenu (
     }
     if (Hw->RamGb > 0U) {
       if (LangEn) {
-        AsciiSPrint (SpecPtr->HwInfo, sizeof (SpecPtr->HwInfo), "%u GB RAM  ·  %a Storage  ·  SM8550", Hw->RamGb, StorStr);
+        AsciiSPrint (SpecPtr->HwInfo, sizeof (SpecPtr->HwInfo), "Xiaomi Pad 6S Pro  ·  %u GB RAM  ·  %a Storage  ·  SM8550", Hw->RamGb, StorStr);
       } else {
-        AsciiSPrint (SpecPtr->HwInfo, sizeof (SpecPtr->HwInfo), "%u GB 内存  ·  %a 存储  ·  SM8550", Hw->RamGb, StorStr);
+        AsciiSPrint (SpecPtr->HwInfo, sizeof (SpecPtr->HwInfo), "小米平板 6S Pro  ·  %u GB 内存  ·  %a 存储  ·  SM8550", Hw->RamGb, StorStr);
       }
     } else {
       if (LangEn) {
-        AsciiSPrint (SpecPtr->HwInfo, sizeof (SpecPtr->HwInfo), "%a Storage  ·  SM8550", StorStr);
+        AsciiSPrint (SpecPtr->HwInfo, sizeof (SpecPtr->HwInfo), "Xiaomi Pad 6S Pro  ·  %a Storage  ·  SM8550", StorStr);
       } else {
-        AsciiSPrint (SpecPtr->HwInfo, sizeof (SpecPtr->HwInfo), "%a 存储  ·  SM8550", StorStr);
+        AsciiSPrint (SpecPtr->HwInfo, sizeof (SpecPtr->HwInfo), "小米平板 6S Pro  ·  %a 存储  ·  SM8550", StorStr);
       }
     }
   }
