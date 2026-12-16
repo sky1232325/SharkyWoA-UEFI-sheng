@@ -51,6 +51,7 @@
 #define SHARKY_COL_CARD_UNS_SUB 0x90A4C4u
 #define SHARKY_COL_ACCENT       0x52B6FFu
 #define SHARKY_COL_ACCENT_WIN   0x4EA8FFu
+#define SHARKY_COL_ACCENT_MAC   0xD8E6FAu
 #define SHARKY_COL_ACCENT_HYP   0xFF6A20u
 #define SHARKY_COL_ACCENT_LNX   0x38D490u
 #define SHARKY_COL_ACCENT_FB    0xB69CFFu
@@ -76,7 +77,8 @@ typedef enum {
   SharkyIconLinux    = 3,
   SharkyIconFastboot = 4,
   SharkyIconDefault  = 5,
-  SharkyIconPower    = 6
+  SharkyIconPower    = 6,
+  SharkyIconMacOs    = 7
 } SHARKY_ICON_KIND;
 
 typedef enum {
@@ -1294,6 +1296,7 @@ SharkyDefaultAccentForIcon (SHARKY_ICON_KIND Icon)
 {
   switch (Icon) {
     case SharkyIconWindows:  return SHARKY_COL_ACCENT_WIN;
+    case SharkyIconMacOs:    return SHARKY_COL_ACCENT_MAC;
     case SharkyIconHyperOs:  return SHARKY_COL_ACCENT_HYP;
     case SharkyIconLinux:    return SHARKY_COL_ACCENT_LNX;
     case SharkyIconFastboot: return SHARKY_COL_ACCENT_FB;
@@ -1607,6 +1610,99 @@ SharkyDrawVectorIcon (
     SharkyDrawRoundedBox (Fb, X1, Y0, Pane, Pane, Rad, 0, TR, 0, 0u);
     SharkyDrawRoundedBox (Fb, X0, Y1, Pane, Pane, Rad, 0, BL, 0, 0u);
     SharkyDrawRoundedBox (Fb, X1, Y1, Pane, Pane, Rad, 0, BR, 0, 0u);
+    return;
+  }
+
+  if (Icon == SharkyIconMacOs) {
+    /* Sleek frosted obsidian-silver squircle with pure-integer SDF Apple silhouette */
+    sharky_i32 SqW = Size;
+    sharky_i32 SqX = Cx - SqW / 2;
+    sharky_i32 SqY = Cy - SqW / 2;
+    sharky_i32 SqRad = (SqW * 256 * 29) / 100;
+    sharky_u32 TopBg = IsSelected ? 0x3C4D6Bu : 0x293750u;
+    sharky_u32 BotBg = IsSelected ? 0x1A2438u : 0x131B2Cu;
+    sharky_u32 RimCol = IsSelected ? 0xB8D4F8u : 0x7A94B8u;
+    sharky_u32 LogoCol = IsSelected ? 0xFFFFFFu : 0xE2EEFCu;
+
+    sharky_i32 X0 = SqX - 2, Y0 = SqY - 2, X1 = SqX + SqW + 2, Y1 = SqY + SqW + 2;
+    if (X0 < 0) { X0 = 0; }
+    if (Y0 < 0) { Y0 = 0; }
+    if (X1 > (sharky_i32)Fb->Width)  { X1 = (sharky_i32)Fb->Width; }
+    if (Y1 > (sharky_i32)Fb->Height) { Y1 = (sharky_i32)Fb->Height; }
+
+    sharky_i64 HalfW256 = (sharky_i64)SqW << 7;
+    sharky_i64 SqCx256  = ((sharky_i64)SqX << 8) + HalfW256;
+    sharky_i64 SqCy256  = ((sharky_i64)SqY << 8) + HalfW256;
+    sharky_i64 RimW256  = 384; /* 1.5px crisp specular rim */
+
+    for (sharky_i32 Py = Y0; Py < Y1; Py++) {
+      sharky_u32 *Row = Fb->Pixels + (sharky_usize)Py * (sharky_usize)Fb->Stride;
+      sharky_i64 Py256 = ((sharky_i64)Py << 8) + 128;
+      sharky_i64 Ny = ((Py256 - SqCy256) * 1000) / (HalfW256 > 0 ? HalfW256 : 1);
+      sharky_u32 T = (Py <= SqY) ? 0u : ((Py >= SqY + SqW) ? 255u : (sharky_u32)(((Py - SqY) * 255) / SqW));
+      sharky_u32 GradCol = SharkyMixHex (TopBg, BotBg, T);
+
+      for (sharky_i32 Px = X0; Px < X1; Px++) {
+        sharky_i64 Px256 = ((sharky_i64)Px << 8) + 128;
+        sharky_i64 SqDist = SharkyRoundedRectSdf256 (Px, Py, SqCx256, SqCy256, HalfW256, HalfW256, SqRad);
+        sharky_i32 SqCov = SharkyClampCov255 (SqDist);
+        if (SqCov <= 0) { continue; }
+
+        sharky_u32 Col = SharkyBlendRgb (Fb->Format, Row[Px], GradCol, (sharky_u32)SqCov);
+        /* Delicate top-lit metallic hairline border */
+        if (SqDist >= -RimW256 - 256 && SqDist <= 256) {
+          sharky_i32 InCov = SharkyClampCov255 (SqDist + RimW256);
+          sharky_i32 BorderCov = SqCov - InCov;
+          if (BorderCov > 0) {
+            sharky_u32 RimAlpha = ((sharky_u32)BorderCov * (IsSelected ? 135u : 90u)) / 255u;
+            Col = SharkyBlendRgb (Fb->Format, Col, RimCol, RimAlpha);
+          }
+        }
+
+        /* Normalized coordinates in [-1000, +1000] for crisp bitten-apple SDF */
+        sharky_i64 Nx = ((Px256 - SqCx256) * 1000) / (HalfW256 > 0 ? HalfW256 : 1);
+        if (Nx > -660 && Nx < 660 && Ny > -680 && Ny < 680) {
+          /* Four smooth-blended lobe circles form classic Apple shoulder + waist + base dimples */
+          sharky_i64 Dul = (sharky_i64)SharkyISqrt64 ((sharky_u64)((Nx + 165) * (Nx + 165) + (Ny + 35) * (Ny + 35))) - 268;
+          sharky_i64 Dur = (sharky_i64)SharkyISqrt64 ((sharky_u64)((Nx - 165) * (Nx - 165) + (Ny + 35) * (Ny + 35))) - 268;
+          sharky_i64 Dll = (sharky_i64)SharkyISqrt64 ((sharky_u64)((Nx + 122) * (Nx + 122) + (Ny - 235) * (Ny - 235))) - 218;
+          sharky_i64 Dlr = (sharky_i64)SharkyISqrt64 ((sharky_u64)((Nx - 122) * (Nx - 122) + (Ny - 235) * (Ny - 235))) - 218;
+
+          /* Polynomial smooth-min (k=145) vertically merges upper cheek + lower hip per side */
+          sharky_i64 DiffL = Dul - Dll; if (DiffL < 0) { DiffL = -DiffL; }
+          sharky_i64 HL = (DiffL < 145) ? (145 - DiffL) : 0;
+          sharky_i64 DLeft = ((Dul < Dll) ? Dul : Dll) - (HL * HL) / (4 * 145);
+
+          sharky_i64 DiffR = Dur - Dlr; if (DiffR < 0) { DiffR = -DiffR; }
+          sharky_i64 HR = (DiffR < 145) ? (145 - DiffR) : 0;
+          sharky_i64 DRight = ((Dur < Dlr) ? Dur : Dlr) - (HR * HR) / (4 * 145);
+
+          /* Smooth-min (k=85) horizontally joins left & right halves leaving crisp top/bottom clefts */
+          sharky_i64 DiffLR = DLeft - DRight; if (DiffLR < 0) { DiffLR = -DiffLR; }
+          sharky_i64 HLR = (DiffLR < 85) ? (85 - DiffLR) : 0;
+          sharky_i64 DBody = ((DLeft < DRight) ? DLeft : DRight) - (HLR * HLR) / (4 * 85);
+
+          /* Crisp right-side circular bite subtraction */
+          sharky_i64 DBite = (sharky_i64)SharkyISqrt64 ((sharky_u64)((Nx - 445) * (Nx - 445) + (Ny + 15) * (Ny + 15))) - 228;
+          if (-DBite > DBody) { DBody = -DBite; }
+
+          /* Tilted top-right leaf (vesica piscis intersection of two offset circles) */
+          sharky_i64 DLeafA = (sharky_i64)SharkyISqrt64 ((sharky_u64)((Nx + 22) * (Nx + 22) + (Ny + 510) * (Ny + 510))) - 224;
+          sharky_i64 DLeafB = (sharky_i64)SharkyISqrt64 ((sharky_u64)((Nx - 190) * (Nx - 190) + (Ny + 328) * (Ny + 328))) - 224;
+          sharky_i64 DLeaf  = (DLeafA > DLeafB) ? DLeafA : DLeafB;
+
+          sharky_i64 DNorm = (DBody < DLeaf) ? DBody : DLeaf;
+          /* Convert normalized SDF back to Q8.8 pixel units for exact 1px analytical AA */
+          sharky_i64 DPx256 = (DNorm * HalfW256) / 1000;
+          sharky_i32 LogoCov = SharkyClampCov255 (DPx256);
+          if (LogoCov > 0) {
+            sharky_u32 Eff = ((sharky_u32)LogoCov * (sharky_u32)SqCov) / 255u;
+            Col = SharkyBlendRgb (Fb->Format, Col, LogoCol, Eff);
+          }
+        }
+        Row[Px] = Col;
+      }
+    }
     return;
   }
 

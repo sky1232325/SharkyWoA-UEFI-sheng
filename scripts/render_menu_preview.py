@@ -50,6 +50,9 @@ def main() -> int:
             "preview_12g_512g_zh.ppm",
             "preview_16g_1tb_zh_hyperos.ppm",
             "preview_16g_1tb_en.ppm",
+            "preview_12g_512g_win_macos_zh.ppm",
+            "preview_12g_512g_win_sel_macos_zh.ppm",
+            "preview_16g_1tb_win_macos_en.ppm",
         ):
             src = tdir / ppm_name
             dst = out_dir / ppm_name.replace(".ppm", ".png")

@@ -14,8 +14,10 @@
 #include <Protocol/SimpleTextIn.h>
 #include <Protocol/UfsDeviceConfig.h>
 #include <Protocol/UfsHostController.h>
+#include <Protocol/UniXNULoader.h>
 #include "ShengBootGuard.h"
 #include "ShengHwInfo.h"
+#include "ShengWindowsPrep.h"
 #define SHARKY_UEFI_TYPES 1
 #include "SharkyBootMenu.h"
 #include "SharkyBootConfig.h"
@@ -1021,10 +1023,11 @@ ShengConnectUsbKeyboards (VOID)
 /* Live hardware telemetry: nominal RAM SKU (8/12/16/24 GB), nominal UFS storage SKU
  * (256/512/1024 GB), and live LUN0 GPT partition sizes for win11 & userdata. */
 typedef struct {
-  UINT32 RamGb;
-  UINT32 StorageGb;
-  UINT64 Win11Bytes;
-  UINT64 UserdataBytes;
+  UINT32  RamGb;
+  UINT32  StorageGb;
+  UINT64  Win11Bytes;
+  UINT64  UserdataBytes;
+  BOOLEAN UserdataHasMacOsRoot;
 } SHENG_HW_TELEMETRY;
 
 STATIC BOOLEAN
@@ -1125,6 +1128,17 @@ ShengDetectHwTelemetry (OUT SHENG_HW_TELEMETRY *Out)
                 Out->Win11Bytes = Bytes;
               } else if (ShengGptNameEqAscii (E + 56U, "userdata")) {
                 Out->UserdataBytes = Bytes;
+                /* Probe first 4K sector of userdata for UniXNU macOS root manifest ("SHNGROOT") */
+                if (S <= BlkIo->Media->LastBlock) {
+                  UINT8 *UdSec = AllocateZeroPool (SHARKY_GPT_SECTOR_SIZE);
+                  if (UdSec != NULL) {
+                    if (!EFI_ERROR (BlkIo->ReadBlocks (BlkIo, BlkIo->Media->MediaId, S, SHARKY_GPT_SECTOR_SIZE, UdSec)) &&
+                        CompareMem (UdSec, "SHNGROOT", 8U) == 0) {
+                      Out->UserdataHasMacOsRoot = TRUE;
+                    }
+                    FreePool (UdSec);
+                  }
+                }
               }
             }
           }
@@ -1207,7 +1221,8 @@ typedef enum {
   SharkyActionHyperOs       = 1,
   SharkyActionFastboot      = 2,
   SharkyActionToggleDefault = 3,
-  SharkyActionPowerOff      = 4
+  SharkyActionPowerOff      = 4,
+  SharkyActionMacOs         = 5
 } SHARKY_ENTRY_ACTION;
 
 typedef struct {
@@ -1877,6 +1892,205 @@ ShengFlushLogs (IN EFI_FILE_PROTOCOL *Root, IN UINT32 FsIdx, IN CONST CHAR16 *Bo
 }
 
 STATIC VOID
+ShengInvokeWindowsPrep (VOID)
+{
+  EFI_GUID                    PrepGuid = SHENG_WINDOWS_PREP_PROTOCOL_GUID;
+  SHENG_WINDOWS_PREP_PROTOCOL *WinPrep = NULL;
+  EFI_STATUS                  Status;
+
+  Status = gBS->LocateProtocol (&PrepGuid, NULL, (VOID **)&WinPrep);
+  if (!EFI_ERROR (Status) && WinPrep != NULL && WinPrep->PrepareForWindows != NULL) {
+    Status = WinPrep->PrepareForWindows (WinPrep);
+    DEBUG ((DEBUG_ERROR, "[WIN] Deferred ShengWindowsPrep -> %r\n", Status));
+  } else {
+    DEBUG ((DEBUG_ERROR, "[WIN] WARN: ShengWindowsPrep protocol not found (%r)\n", Status));
+  }
+}
+
+/* Read an entire file from an open FAT root into a <4 GiB EfiBootServicesData buffer
+ * (keeps large initrd like scratch-data.img out of the 0x8C0000000+ XNU high-bank window). */
+STATIC EFI_STATUS
+ShengReadFileLowRam (
+  IN  EFI_FILE_PROTOCOL  *Root,
+  IN  CONST CHAR16       *Path,
+  IN  UINTN               Limit,
+  OUT VOID              **OutBuf,
+  OUT UINTN              *OutSize,
+  OUT UINTN              *OutPages
+  )
+{
+  EFI_STATUS         Status;
+  EFI_FILE_PROTOCOL  *File = NULL;
+  EFI_FILE_INFO      *Info = NULL;
+  UINTN              InfoSz = 0;
+  UINTN              FileSz = 0;
+  UINTN              Pages  = 0;
+  VOID               *Buf   = NULL;
+
+  *OutBuf   = NULL;
+  *OutSize  = 0;
+  *OutPages = 0;
+
+  Status = Root->Open (Root, &File, (CHAR16 *)Path, EFI_FILE_MODE_READ, 0);
+  if (EFI_ERROR (Status)) { return Status; }
+
+  Status = File->GetInfo (File, &gEfiFileInfoGuid, &InfoSz, NULL);
+  if (Status != EFI_BUFFER_TOO_SMALL) { goto Done; }
+  Info = AllocatePool (InfoSz);
+  if (Info == NULL) { Status = EFI_OUT_OF_RESOURCES; goto Done; }
+  Status = File->GetInfo (File, &gEfiFileInfoGuid, &InfoSz, Info);
+  if (EFI_ERROR (Status)) { goto Done; }
+  if ((Info->Attribute & EFI_FILE_DIRECTORY) != 0 || Info->FileSize == 0 || Info->FileSize > Limit) {
+    Status = EFI_BAD_BUFFER_SIZE;
+    goto Done;
+  }
+
+  FileSz = (UINTN)Info->FileSize;
+  Pages  = EFI_SIZE_TO_PAGES (FileSz);
+  EFI_PHYSICAL_ADDRESS LowAddr = 0xFFFFFFFFULL;
+  if (!EFI_ERROR (gBS->AllocatePages (AllocateMaxAddress, EfiBootServicesData, Pages, &LowAddr))) {
+    Buf = (VOID *)(UINTN)LowAddr;
+  } else {
+    Pages = 0;
+    Buf = AllocatePool (FileSz);
+    if (Buf == NULL) { Status = EFI_OUT_OF_RESOURCES; goto Done; }
+  }
+
+  UINTN Actual = FileSz;
+  Status = File->Read (File, &Actual, Buf);
+  if (!EFI_ERROR (Status) && Actual != FileSz) {
+    Status = EFI_DEVICE_ERROR;
+  }
+
+Done:
+  if (Info != NULL) { FreePool (Info); }
+  if (File != NULL) { File->Close (File); }
+  if (EFI_ERROR (Status)) {
+    if (Buf != NULL) {
+      if (Pages != 0) {
+        gBS->FreePages ((EFI_PHYSICAL_ADDRESS)(UINTN)Buf, Pages);
+      } else {
+        FreePool (Buf);
+      }
+    }
+    return Status;
+  }
+  *OutBuf   = Buf;
+  *OutSize  = FileSz;
+  *OutPages = Pages;
+  return EFI_SUCCESS;
+}
+
+/* Direct macOS 27.3 handoff via DarwinBoot (gUniXNULoaderProtocolGuid):
+ *   - ZERO second boot menu (stays inside 幻梦OuO starry-night boot manager)
+ *   - NEVER invokes ShengWindowsPrep (apps_smmu, PCIe0, WCN7850, USB3 stay clean)
+ *   - NEVER signals ReadyToBoot (KernelErrataPatcherLib stays completely dormant)
+ *   - DarwinBoot quiesces UFSHCI, detaches UFS SID 0x0060, and arms uefi-watchdog=1 pre-EBS */
+STATIC VOID
+ShengBootMacOs (
+  IN EFI_HANDLE                 FsHandle,
+  IN UINT32                     FsIndex,
+  IN CONST SHARKY_UNIXNU_ENTRY *Entry,
+  IN UINTN                      UfsCount,
+  IN UINTN                      BlkCount
+  )
+{
+  EFI_STATUS                       Status;
+  UNIXNU_LOADER_PROTOCOL           *Loader = NULL;
+  EFI_SIMPLE_FILE_SYSTEM_PROTOCOL  *Fs     = NULL;
+  EFI_FILE_PROTOCOL                *Root   = NULL;
+  VOID                             *Initrd = NULL;
+  UINTN                            InitrdSz = 0;
+  UINTN                            InitrdPages = 0;
+  CHAR16                           *KernelW = NULL;
+  CHAR16                           *ArgsW   = NULL;
+
+  if (FsHandle == NULL || Entry == NULL || !Entry->Valid || Entry->KernelPath[0] == '\0') {
+    DEBUG ((DEBUG_ERROR, "[MACOS] ERR: Invalid UniXNU entry\n"));
+    return;
+  }
+
+  ShengRefreshActiveSlotABootAttrs ();
+
+  Status = gBS->LocateProtocol (&gUniXNULoaderProtocolGuid, NULL, (VOID **)&Loader);
+  if (EFI_ERROR (Status) || Loader == NULL || Loader->Boot == NULL) {
+    DEBUG ((DEBUG_ERROR, "[MACOS] ERR: DarwinBoot (gUniXNULoaderProtocolGuid) not installed: %r\n", Status));
+    gBS->Stall (15000000);
+    return;
+  }
+
+  Status = gBS->HandleProtocol (FsHandle, &gEfiSimpleFileSystemProtocolGuid, (VOID **)&Fs);
+  if (EFI_ERROR (Status) || Fs == NULL || EFI_ERROR (Fs->OpenVolume (Fs, &Root)) || Root == NULL) {
+    DEBUG ((DEBUG_ERROR, "[MACOS] ERR: OpenVolume failed: %r\n", Status));
+    gBS->Stall (15000000);
+    return;
+  }
+
+  KernelW = AllocateZeroPool (SHARKY_CFG_PATH_CAP * sizeof (CHAR16));
+  ArgsW   = AllocateZeroPool (SHARKY_UNIXNU_ARGS_CAP * sizeof (CHAR16));
+  if (KernelW == NULL || ArgsW == NULL) {
+    DEBUG ((DEBUG_ERROR, "[MACOS] ERR: Out of memory for kernel/args strings\n"));
+    goto Fail;
+  }
+  ShengAsciiToUtf16 (Entry->KernelPath, KernelW, SHARKY_CFG_PATH_CAP);
+  ShengAsciiToUtf16 (Entry->Args, ArgsW, SHARKY_UNIXNU_ARGS_CAP);
+
+  if (Entry->InitrdPath[0] != '\0') {
+    CHAR16 InitrdW[SHARKY_CFG_PATH_CAP];
+    ShengAsciiToUtf16 (Entry->InitrdPath, InitrdW, SHARKY_CFG_PATH_CAP);
+    DEBUG ((DEBUG_ERROR, "[MACOS] Loading initrd %s into low RAM...\n", InitrdW));
+    Status = ShengReadFileLowRam (Root, InitrdW, SIZE_128MB, &Initrd, &InitrdSz, &InitrdPages);
+    if (EFI_ERROR (Status)) {
+      DEBUG ((DEBUG_ERROR, "[MACOS] ERR: Failed reading initrd %s: %r\n", InitrdW, Status));
+      goto Fail;
+    }
+    DEBUG ((DEBUG_ERROR, "[MACOS] Initrd loaded: %u bytes @ 0x%lx (lowPages=%u)\n",
+            (UINT32)InitrdSz, (UINT64)(UINTN)Initrd, (UINT32)InitrdPages));
+  }
+
+#if defined(SHENG_FASTBOOT_TEST_BUILD)
+  (VOID)ShengWriteMiscBcb ("bootonce-bootloader");
+#endif
+  ShengFlushLogs (Root, FsIndex, KernelW, UfsCount, BlkCount);
+  Root->Close (Root);
+  Root = NULL;
+
+  ShengClearScreenToBlack (NULL);
+
+  UNIXNU_LOADER_BOOT_REQUEST Request;
+  ZeroMem (&Request, sizeof (Request));
+  Request.Volume         = FsHandle;
+  Request.KernelPath     = KernelW;
+  Request.BootArgs       = (ArgsW[0] != L'\0') ? ArgsW : NULL;
+  Request.DeviceTree     = NULL;
+  Request.DeviceTreeSize = 0;
+  Request.Ramdisk        = Initrd;
+  Request.RamdiskSize    = InitrdSz;
+  Request.Kexts          = NULL;
+  Request.KextCount      = 0;
+
+  DEBUG ((DEBUG_ERROR, "[MACOS] Invoking DarwinBoot->Boot(%s) directly (no KEP, no Windows prep)...\n", KernelW));
+  Status = Loader->Boot (Loader, &Request);
+  DEBUG ((DEBUG_ERROR, "[MACOS] ERR: DarwinBoot->Boot returned %r\n", Status));
+
+Fail:
+  if (Root != NULL) { Root->Close (Root); }
+  if (Initrd != NULL) {
+    if (InitrdPages != 0) {
+      gBS->FreePages ((EFI_PHYSICAL_ADDRESS)(UINTN)Initrd, InitrdPages);
+    } else {
+      FreePool (Initrd);
+    }
+  }
+  if (KernelW != NULL) { FreePool (KernelW); }
+  if (ArgsW != NULL)   { FreePool (ArgsW); }
+#if defined(SHENG_FASTBOOT_TEST_BUILD)
+  ShengBcbReboot ("bootonce-bootloader");
+#endif
+  gBS->Stall (15000000);
+}
+
+STATIC VOID
 ShengTryBootFromAllFs (VOID)
 {
   EFI_STATUS  Status;
@@ -1924,12 +2138,14 @@ ShengTryBootFromAllFs (VOID)
   UINT32  MaxEfiItems = SHARKY_MENU_MAX_ITEMS - (HasAndroid ? 4U : 3U);
 
   BOOLEAN HasWin11 = FALSE;
+  BOOLEAN HasMacOs = FALSE;
   BOOLEAN HasWinPe = FALSE;
   BOOLEAN HasOtherEfi = FALSE;
   EFI_HANDLE CfgFsHandle = NULL;
   EFI_HANDLE WinEspHandle = NULL;
   EFI_HANDLE WinPeHandle = NULL;
   UINT32     WinPeFsIdx  = 0U;
+  SHARKY_UNIXNU_ENTRY *MacOsEntry = NULL;
   CHAR8      BlsSystemdTitle[SHARKY_MENU_LABEL_MAX];
   BlsSystemdTitle[0] = '\0';
 
@@ -2058,6 +2274,60 @@ ShengTryBootFromAllFs (VOID)
           }
         }
 
+        if (!HasMacOs && ItemCount < MaxEfiItems) {
+          UINTN TomlSz = ShengReadSmallFile (Root, L"\\EFI\\UniXNU\\unixnu.toml", Scratch, 16384);
+          if (TomlSz > 0) {
+            SHARKY_UNIXNU_ENTRY *Cand = AllocateZeroPool (sizeof (SHARKY_UNIXNU_ENTRY));
+            if (Cand != NULL) {
+              if (SharkyParseUniXnuToml ((CONST CHAR8 *)Scratch, TomlSz, Cand) && Cand->Valid) {
+                CHAR16 KernW[SHARKY_CFG_PATH_CAP];
+                ShengAsciiToUtf16 (Cand->KernelPath, KernW, SHARKY_CFG_PATH_CAP);
+                if (ShengFileExistsOnRoot (Root, KernW)) {
+                  HasMacOs = TRUE;
+                  MacOsEntry = Cand;
+                  if (CfgFsHandle == NULL) {
+                    CfgFsHandle = Handles[I];
+                  }
+                  SHARKY_MENU_ITEM *MIt = &Items[ItemCount++];
+                  ZeroMem (MIt, sizeof (*MIt));
+                  MIt->Action   = SharkyActionMacOs;
+                  MIt->Icon     = SharkyIconMacOs;
+                  MIt->Role     = SharkyRolePrimary;
+                  MIt->FsHandle = Handles[I];
+                  MIt->FsIndex  = (UINT32)I;
+                  SharkyStrCopy (MIt->ConfigKey, sizeof (MIt->ConfigKey), "macOS");
+                  if (Cfg.MacOsLabel[0] != '\0') {
+                    SharkyCopyLabel (MIt->Label, sizeof (MIt->Label), Cfg.MacOsLabel);
+                  } else if (Cand->Title[0] != '\0' &&
+                             !SharkyStrCaseEq (Cand->Title, "Boot") &&
+                             !SharkyStrCaseEq (Cand->Title, "UniXNU")) {
+                    SharkyCopyLabel (MIt->Label, sizeof (MIt->Label), Cand->Title);
+                  } else {
+                    SharkyCopyLabel (MIt->Label, sizeof (MIt->Label), "macOS 27.3");
+                  }
+                  UINT32 UdGib = ShengBytesToGiBRounded (Hw.UserdataBytes);
+                  if (UdGib > 0U) {
+                    if (Cfg.Lang == SHARKY_LANG_EN) {
+                      AsciiSPrint (MIt->Subtitle, sizeof (MIt->Subtitle), "Apple Silicon · %u GB APFS", UdGib);
+                    } else {
+                      AsciiSPrint (MIt->Subtitle, sizeof (MIt->Subtitle), "苹果桌面系统 · %u GB APFS", UdGib);
+                    }
+                  } else {
+                    SharkyCopyUtf8 (MIt->Subtitle, sizeof (MIt->Subtitle),
+                      (Cfg.Lang == SHARKY_LANG_EN) ? "Apple Silicon · APFS" : "苹果桌面系统 · APFS");
+                  }
+                  DEBUG ((DEBUG_ERROR, "[MACOS] Discovered '%a' kernel=%a initrd=%a on FS[%u]\n",
+                          MIt->Label, Cand->KernelPath, Cand->InitrdPath, (UINT32)I));
+                } else {
+                  FreePool (Cand);
+                }
+              } else {
+                FreePool (Cand);
+              }
+            }
+          }
+        }
+
         if (!HasWinPe && ShengFileExistsOnRoot (Root, L"\\EFI\\Boot\\bootaa64.efi")) {
           HasWinPe    = TRUE;
           WinPeHandle = Handles[I];
@@ -2083,7 +2353,8 @@ ShengTryBootFromAllFs (VOID)
               if ((Info->Attribute & EFI_FILE_DIRECTORY) == 0) { continue; }
               CHAR8 DirName[48];
               ShengUtf16ToAscii (Info->FileName, DirName, sizeof (DirName));
-              if (DirName[0] == '.' || SharkyStrCaseEq (DirName, "Microsoft") || SharkyStrCaseEq (DirName, "Boot")) {
+              if (DirName[0] == '.' || SharkyStrCaseEq (DirName, "Microsoft") ||
+                  SharkyStrCaseEq (DirName, "Boot") || SharkyStrCaseEq (DirName, "UniXNU")) {
                 continue;
               }
               CHAR16 SubPathW[96];
@@ -2144,6 +2415,12 @@ ShengTryBootFromAllFs (VOID)
 
   if (CfgFsHandle == NULL) {
     CfgFsHandle = WinEspHandle;
+  }
+
+  /* Suppress dead Android/HyperOS card when userdata holds macOS SHNGROOT or
+   * when macOS is installed on a standalone non-dualboot boot_a (never touch slot_b). */
+  if (Hw.UserdataHasMacOsRoot || (HasMacOs && AndroidDec != SharkySwitchWarmDualboot)) {
+    HasAndroid = FALSE;
   }
 
   /* Add dynamically-detected Android/HyperOS primary OS card */
@@ -2225,6 +2502,8 @@ ShengTryBootFromAllFs (VOID)
           SharkyStrCaseContains (Items[I].ConfigKey, Cfg.DefaultMatch) ||
           (Items[I].Action == SharkyActionHyperOs &&
            (SharkyStrCaseContains (Cfg.DefaultMatch, "hyper") || SharkyStrCaseContains (Cfg.DefaultMatch, "android"))) ||
+          (Items[I].Action == SharkyActionMacOs &&
+           (SharkyStrCaseContains (Cfg.DefaultMatch, "mac") || SharkyStrCaseContains (Cfg.DefaultMatch, "darwin") || SharkyStrCaseContains (Cfg.DefaultMatch, "xnu"))) ||
           (Items[I].Icon == SharkyIconWindows && SharkyStrCaseContains (Cfg.DefaultMatch, "win"))) {
         DefaultIdx = I;
         break;
@@ -2232,10 +2511,10 @@ ShengTryBootFromAllFs (VOID)
     }
   }
 
-  /* Preserve unattended WinPE staging fast-path when ONLY WinPE is staged (no Win11/Linux) */
-  BOOLEAN AutoWinPeFast = (!HasWin11 && HasWinPe && !HasOtherEfi && ItemCount > 0 && Items[0].Action == SharkyActionEfi);
+  /* Preserve unattended WinPE staging fast-path when ONLY WinPE is staged (no Win11/macOS/Linux) */
+  BOOLEAN AutoWinPeFast = (!HasWin11 && !HasMacOs && HasWinPe && !HasOtherEfi && ItemCount > 0 && Items[0].Action == SharkyActionEfi);
 
-  /* One-shot boot override (once=hyperos / once=windows in \sharky-boot.cfg, used by Windows Switch-ToHyperOS.bat) */
+  /* One-shot boot override (once=macos / once=hyperos / once=windows in \sharky-boot.cfg) */
   UINT32 ChosenIdx = DefaultIdx;
   BOOLEAN OnceMatched = FALSE;
   if (!AutoWinPeFast && Cfg.OnceMatch[0] != '\0') {
@@ -2244,6 +2523,8 @@ ShengTryBootFromAllFs (VOID)
           SharkyStrCaseContains (Items[I].ConfigKey, Cfg.OnceMatch) ||
           (Items[I].Action == SharkyActionHyperOs &&
            (SharkyStrCaseContains (Cfg.OnceMatch, "hyper") || SharkyStrCaseContains (Cfg.OnceMatch, "android"))) ||
+          (Items[I].Action == SharkyActionMacOs &&
+           (SharkyStrCaseContains (Cfg.OnceMatch, "mac") || SharkyStrCaseContains (Cfg.OnceMatch, "darwin") || SharkyStrCaseContains (Cfg.OnceMatch, "xnu"))) ||
           (Items[I].Icon == SharkyIconWindows && SharkyStrCaseContains (Cfg.OnceMatch, "win")) ||
           (Items[I].Action == SharkyActionFastboot && SharkyStrCaseContains (Cfg.OnceMatch, "fastboot"))) {
         ChosenIdx = I;
@@ -2273,20 +2554,33 @@ ShengTryBootFromAllFs (VOID)
   }
 
   if (Chosen->Action == SharkyActionPowerOff) {
+    if (MacOsEntry != NULL) { FreePool (MacOsEntry); }
     if (Handles != NULL) { FreePool (Handles); }
     ShengPowerOff ();
     return;
   }
   if (Chosen->Action == SharkyActionHyperOs) {
+    if (MacOsEntry != NULL) { FreePool (MacOsEntry); }
     if (Handles != NULL) { FreePool (Handles); }
     ShengBootHyperOs ();
     return;
   }
   if (Chosen->Action == SharkyActionFastboot) {
+    if (MacOsEntry != NULL) { FreePool (MacOsEntry); }
     if (Handles != NULL) { FreePool (Handles); }
     ShengBcbReboot ("bootonce-bootloader");
     for (;;) { gBS->Stall (1000000); }
   }
+  if (Chosen->Action == SharkyActionMacOs) {
+    ShengBootMacOs (Chosen->FsHandle, Chosen->FsIndex, MacOsEntry, UfsCount, BlkCount);
+    if (MacOsEntry != NULL) { FreePool (MacOsEntry); }
+    if (Handles != NULL) { FreePool (Handles); }
+    return;
+  }
+
+  /* Run deferred Windows hardware bring-up (USB0/QUP SMMU, WCN7850 rails, USB3, PCIe0 ECAM,
+   * coherent SMMU CBs) ONLY after Windows / EFI OS is chosen — never on macOS! */
+  ShengInvokeWindowsPrep ();
 
   /* Refresh active UEFI/Dualboot slot tries_remaining=7 & successful=1 before chainloading EFI OS */
   ShengRefreshActiveSlotABootAttrs ();
@@ -2330,5 +2624,6 @@ ShengTryBootFromAllFs (VOID)
 #endif
     gBS->Stall (15000000);
   }
+  if (MacOsEntry != NULL) { FreePool (MacOsEntry); }
   if (Handles != NULL) { FreePool (Handles); }
 }

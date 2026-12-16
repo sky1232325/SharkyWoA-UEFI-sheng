@@ -38,6 +38,7 @@ typedef size_t   sharky_usize;
 #define SHARKY_CFG_LABEL_CAP    64u
 #define SHARKY_CFG_TITLE_CAP    96u
 #define SHARKY_CFG_PATH_CAP     128u
+#define SHARKY_UNIXNU_ARGS_CAP  1280u
 
 #define SHARKY_LANG_ZH          0u
 #define SHARKY_LANG_EN          1u
@@ -57,6 +58,7 @@ typedef struct {
   char                    DefaultMatch[SHARKY_CFG_LABEL_CAP];
   char                    OnceMatch[SHARKY_CFG_LABEL_CAP];
   char                    WindowsLabel[SHARKY_CFG_LABEL_CAP];
+  char                    MacOsLabel[SHARKY_CFG_LABEL_CAP];
   char                    AndroidLabel[SHARKY_CFG_LABEL_CAP];
   char                    FastbootLabel[SHARKY_CFG_LABEL_CAP];
   sharky_u32              CustomCount;
@@ -357,6 +359,7 @@ SharkyInitBootCfg (SHARKY_BOOT_CFG *Cfg)
   Cfg->DefaultMatch[0] = '\0';
   Cfg->OnceMatch[0] = '\0';
   Cfg->WindowsLabel[0] = '\0';
+  Cfg->MacOsLabel[0] = '\0';
   Cfg->AndroidLabel[0] = '\0';
   Cfg->FastbootLabel[0] = '\0';
   Cfg->CustomCount = 0u;
@@ -425,6 +428,8 @@ SharkyParseBootCfg (const char *Data, sharky_usize Len, SHARKY_BOOT_CFG *Cfg)
       SharkyStrCopy (Cfg->DefaultMatch, sizeof (Cfg->DefaultMatch), Val);
     } else if (SharkyStrCaseEq (Key, "windows_label")) {
       SharkyStrCopy (Cfg->WindowsLabel, sizeof (Cfg->WindowsLabel), Val);
+    } else if (SharkyStrCaseEq (Key, "macos_label") || SharkyStrCaseEq (Key, "darwin_label")) {
+      SharkyStrCopy (Cfg->MacOsLabel, sizeof (Cfg->MacOsLabel), Val);
     } else if (SharkyStrCaseEq (Key, "android_label") || SharkyStrCaseEq (Key, "hyperos_label")) {
       SharkyStrCopy (Cfg->AndroidLabel, sizeof (Cfg->AndroidLabel), Val);
     } else if (SharkyStrCaseEq (Key, "fastboot_label")) {
@@ -521,6 +526,11 @@ SharkyFormatBootCfg (const SHARKY_BOOT_CFG *Cfg, char *Out, sharky_usize Cap)
     SharkyAppendStr (Out, Cap, &Pos, Cfg->WindowsLabel);
     SharkyAppendStr (Out, Cap, &Pos, "\n");
   }
+  if (Cfg->MacOsLabel[0] != '\0') {
+    SharkyAppendStr (Out, Cap, &Pos, "macos_label=");
+    SharkyAppendStr (Out, Cap, &Pos, Cfg->MacOsLabel);
+    SharkyAppendStr (Out, Cap, &Pos, "\n");
+  }
   if (Cfg->AndroidLabel[0] != '\0') {
     SharkyAppendStr (Out, Cap, &Pos, "android_label=");
     SharkyAppendStr (Out, Cap, &Pos, Cfg->AndroidLabel);
@@ -541,6 +551,201 @@ SharkyFormatBootCfg (const SHARKY_BOOT_CFG *Cfg, char *Out, sharky_usize Cap)
     }
   }
   return Pos;
+}
+
+/* ---------- Minimal Zero-Heap Parser for \EFI\UniXNU\unixnu.toml ---------- */
+
+typedef struct {
+  sharky_u32 Valid;
+  char       Id[SHARKY_CFG_LABEL_CAP];
+  char       Title[SHARKY_CFG_LABEL_CAP];
+  char       KernelPath[SHARKY_CFG_PATH_CAP];  /* Normalized absolute UEFI path (\EFI\UniXNU\...) */
+  char       InitrdPath[SHARKY_CFG_PATH_CAP];  /* Normalized absolute UEFI path or empty */
+  char       Args[SHARKY_UNIXNU_ARGS_CAP];
+} SHARKY_UNIXNU_ENTRY;
+
+static inline void
+SharkyNormalizeUniXnuPath (const char *RelOrAbs, char *Out, sharky_u32 Cap)
+{
+  if (Out == NULL || Cap == 0u) { return; }
+  Out[0] = '\0';
+  if (RelOrAbs == NULL || RelOrAbs[0] == '\0') { return; }
+
+  char Clean[SHARKY_CFG_PATH_CAP];
+  sharky_u32 n = 0u;
+  for (sharky_u32 i = 0u; RelOrAbs[i] != '\0' && n + 1u < sizeof (Clean); i++) {
+    char c = RelOrAbs[i];
+    Clean[n++] = (c == '/') ? '\\' : c;
+  }
+  Clean[n] = '\0';
+
+  sharky_usize Pos = 0u;
+  if (Clean[0] == '\\') {
+    SharkyAppendStr (Out, Cap, &Pos, Clean);
+  } else {
+    SharkyAppendStr (Out, Cap, &Pos, "\\EFI\\UniXNU\\");
+    SharkyAppendStr (Out, Cap, &Pos, Clean);
+  }
+}
+
+/* Strip trailing inline # comment outside quotes and unquote a TOML string value. */
+static inline void
+SharkyTrimTomlValue (const char *Buf, sharky_usize Start, sharky_usize End, char *Out, sharky_u32 Cap)
+{
+  if (Out == NULL || Cap == 0u) { return; }
+  Out[0] = '\0';
+  while (Start < End && (Buf[Start] == ' ' || Buf[Start] == '\t' || Buf[Start] == '\r')) { Start++; }
+  if (Start >= End) { return; }
+
+  if (Buf[Start] == '"' || Buf[Start] == '\'') {
+    char Quote = Buf[Start++];
+    sharky_u32 OutIdx = 0u;
+    while (Start < End && Buf[Start] != Quote && OutIdx + 1u < Cap) {
+      if (Quote == '"' && Buf[Start] == '\\' && Start + 1u < End) {
+        Start++;
+      }
+      sharky_u8 Ch = (sharky_u8)Buf[Start++];
+      if (Ch >= 0x20u && Ch != 0x7Fu) {
+        Out[OutIdx++] = (char)Ch;
+      }
+    }
+    Out[OutIdx] = '\0';
+    return;
+  }
+
+  /* Unquoted scalar: strip from first '#' comment */
+  sharky_usize Stop = Start;
+  while (Stop < End && Buf[Stop] != '#') { Stop++; }
+  SharkyTrimSlice (Buf, Start, Stop, Out, Cap);
+}
+
+/* Parse \EFI\UniXNU\unixnu.toml and extract the active type="xnu" entry
+ * (preferring [boot] default="<id>", otherwise the first type="xnu" entry).
+ * Returns 1 if a valid XNU entry with non-empty path was found, 0 otherwise. */
+static inline sharky_u32
+SharkyParseUniXnuToml (const char *Data, sharky_usize Len, SHARKY_UNIXNU_ENTRY *Out)
+{
+  if (Out == NULL) { return 0u; }
+  Out->Valid = 0u;
+  Out->Id[0] = '\0';
+  Out->Title[0] = '\0';
+  Out->KernelPath[0] = '\0';
+  Out->InitrdPath[0] = '\0';
+  Out->Args[0] = '\0';
+  if (Data == NULL || Len == 0u) { return 0u; }
+
+  char DefaultId[SHARKY_CFG_LABEL_CAP];
+  DefaultId[0] = '\0';
+
+  /* Section: 0=root, 1=[boot], 2=[[entry]], 3=other */
+  sharky_u32 Section = 0u;
+  sharky_u32 MatchedDefault = 0u;
+
+  SHARKY_UNIXNU_ENTRY Cur;
+  char CurType[32];
+  Cur.Valid = 0u;
+  Cur.Id[0] = '\0';
+  Cur.Title[0] = '\0';
+  Cur.KernelPath[0] = '\0';
+  Cur.InitrdPath[0] = '\0';
+  Cur.Args[0] = '\0';
+  CurType[0] = '\0';
+
+  sharky_usize Pos = 0u;
+  if (Len >= 3u && (sharky_u8)Data[0] == 0xEFu && (sharky_u8)Data[1] == 0xBBu && (sharky_u8)Data[2] == 0xBFu) {
+    Pos = 3u;
+  }
+
+  for (sharky_u32 Pass = 0u; Pass < 2u; Pass++) {
+    /* Pass 0: lines loop; Pass 1: flush final [[entry]] */
+    if (Pass == 1u) {
+      if (Section == 2u && SharkyStrCaseEq (CurType, "xnu") && Cur.KernelPath[0] != '\0') {
+        sharky_u32 IsDef = (DefaultId[0] != '\0' && SharkyStrCaseEq (Cur.Id, DefaultId)) ? 1u : 0u;
+        if (!Out->Valid || (IsDef && !MatchedDefault)) {
+          *Out = Cur;
+          Out->Valid = 1u;
+          if (IsDef) { MatchedDefault = 1u; }
+        }
+      }
+      break;
+    }
+
+    while (Pos < Len) {
+      sharky_usize LineStart = Pos;
+      while (Pos < Len && Data[Pos] != '\n') { Pos++; }
+      sharky_usize LineEnd = Pos;
+      if (Pos < Len && Data[Pos] == '\n') { Pos++; }
+
+      while (LineStart < LineEnd && (Data[LineStart] == ' ' || Data[LineStart] == '\t' || Data[LineStart] == '\r')) {
+        LineStart++;
+      }
+      while (LineEnd > LineStart && (Data[LineEnd - 1u] == ' ' || Data[LineEnd - 1u] == '\t' || Data[LineEnd - 1u] == '\r')) {
+        LineEnd--;
+      }
+      if (LineStart >= LineEnd || Data[LineStart] == '#') { continue; }
+
+      if (Data[LineStart] == '[') {
+        /* Flush previous [[entry]] before switching section */
+        if (Section == 2u && SharkyStrCaseEq (CurType, "xnu") && Cur.KernelPath[0] != '\0') {
+          sharky_u32 IsDef = (DefaultId[0] != '\0' && SharkyStrCaseEq (Cur.Id, DefaultId)) ? 1u : 0u;
+          if (!Out->Valid || (IsDef && !MatchedDefault)) {
+            *Out = Cur;
+            Out->Valid = 1u;
+            if (IsDef) { MatchedDefault = 1u; }
+          }
+        }
+        char SecHdr[48];
+        SharkyTrimSlice (Data, LineStart, LineEnd, SecHdr, sizeof (SecHdr));
+        if (SharkyStrCaseEq (SecHdr, "[boot]")) {
+          Section = 1u;
+        } else if (SharkyStrCaseEq (SecHdr, "[[entry]]")) {
+          Section = 2u;
+          Cur.Valid = 0u;
+          Cur.Id[0] = '\0';
+          Cur.Title[0] = '\0';
+          Cur.KernelPath[0] = '\0';
+          Cur.InitrdPath[0] = '\0';
+          Cur.Args[0] = '\0';
+          CurType[0] = '\0';
+        } else {
+          Section = 3u;
+        }
+        continue;
+      }
+
+      sharky_usize Eq = LineStart;
+      while (Eq < LineEnd && Data[Eq] != '=') { Eq++; }
+      if (Eq >= LineEnd) { continue; }
+
+      char Key[32];
+      SharkyTrimSlice (Data, LineStart, Eq, Key, sizeof (Key));
+      if (Key[0] == '\0') { continue; }
+
+      if (Section == 1u && SharkyStrCaseEq (Key, "default")) {
+        SharkyTrimTomlValue (Data, Eq + 1u, LineEnd, DefaultId, sizeof (DefaultId));
+      } else if (Section == 2u) {
+        if (SharkyStrCaseEq (Key, "id")) {
+          SharkyTrimTomlValue (Data, Eq + 1u, LineEnd, Cur.Id, sizeof (Cur.Id));
+        } else if (SharkyStrCaseEq (Key, "title")) {
+          SharkyTrimTomlValue (Data, Eq + 1u, LineEnd, Cur.Title, sizeof (Cur.Title));
+        } else if (SharkyStrCaseEq (Key, "type")) {
+          SharkyTrimTomlValue (Data, Eq + 1u, LineEnd, CurType, sizeof (CurType));
+        } else if (SharkyStrCaseEq (Key, "path")) {
+          char RawPath[SHARKY_CFG_PATH_CAP];
+          SharkyTrimTomlValue (Data, Eq + 1u, LineEnd, RawPath, sizeof (RawPath));
+          SharkyNormalizeUniXnuPath (RawPath, Cur.KernelPath, sizeof (Cur.KernelPath));
+        } else if (SharkyStrCaseEq (Key, "initrd")) {
+          char RawInitrd[SHARKY_CFG_PATH_CAP];
+          SharkyTrimTomlValue (Data, Eq + 1u, LineEnd, RawInitrd, sizeof (RawInitrd));
+          SharkyNormalizeUniXnuPath (RawInitrd, Cur.InitrdPath, sizeof (Cur.InitrdPath));
+        } else if (SharkyStrCaseEq (Key, "args")) {
+          SharkyTrimTomlValue (Data, Eq + 1u, LineEnd, Cur.Args, sizeof (Cur.Args));
+        }
+      }
+    }
+  }
+
+  return Out->Valid;
 }
 
 #endif /* SHARKY_BOOT_CONFIG_H */

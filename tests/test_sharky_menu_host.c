@@ -767,6 +767,45 @@ main (int argc, char **argv)
   snprintf (PathBuf, sizeof (PathBuf), "%s/preview_16g_1tb_en.ppm", OutDir);
   WritePpm (PathBuf, &Fb);
 
+  /* Scene D: 12 GB + 512 GB Chinese — Windows 11 + macOS 27.3 Dual-Boot (macOS 27.3 selected & default!) */
+  SHARKY_MENU_SPEC SpecMacZh = SpecZh12;
+  SharkyCopyUtf8 (SpecMacZh.Items[0].Subtitle, sizeof (SpecMacZh.Items[0].Subtitle), "ARM64 桌面系统 · 245 GB NTFS");
+  SharkyCopyUtf8 (SpecMacZh.Items[1].Label, sizeof (SpecMacZh.Items[1].Label), "macOS 27.3");
+  SharkyCopyUtf8 (SpecMacZh.Items[1].Subtitle, sizeof (SpecMacZh.Items[1].Subtitle), "苹果桌面系统 · 233 GB APFS");
+  SpecMacZh.Items[1].Icon = SharkyIconMacOs;
+  SharkyMenuRenderRich (
+    &Fb, &SpecMacZh, 1u, 1u, 840u,
+    "5 秒后自动启动 macOS 27.3 | 按任意键取消",
+    SHARKY_COL_STATUS_TX,
+    NULL
+    );
+  snprintf (PathBuf, sizeof (PathBuf), "%s/preview_12g_512g_win_macos_zh.ppm", OutDir);
+  WritePpm (PathBuf, &Fb);
+
+  /* Scene E: 12 GB + 512 GB Chinese — Windows 11 selected with macOS 27.3 second card */
+  SharkyMenuRenderRich (
+    &Fb, &SpecMacZh, 0u, 0u, 800u,
+    "4 秒后自动启动 Windows 11 | 按任意键取消",
+    SHARKY_COL_STATUS_TX,
+    NULL
+    );
+  snprintf (PathBuf, sizeof (PathBuf), "%s/preview_12g_512g_win_sel_macos_zh.ppm", OutDir);
+  WritePpm (PathBuf, &Fb);
+
+  /* Scene F: 16 GB + 1 TB English — Windows 11 + macOS 27.3 */
+  SHARKY_MENU_SPEC SpecMacEn = SpecEn16;
+  SharkyCopyUtf8 (SpecMacEn.Items[1].Label, sizeof (SpecMacEn.Items[1].Label), "macOS 27.3");
+  SharkyCopyUtf8 (SpecMacEn.Items[1].Subtitle, sizeof (SpecMacEn.Items[1].Subtitle), "Apple Silicon · 471 GB APFS");
+  SpecMacEn.Items[1].Icon = SharkyIconMacOs;
+  SharkyMenuRenderRich (
+    &Fb, &SpecMacEn, 1u, 1u, 860u,
+    "5 sec until macOS 27.3 | Press any key to cancel",
+    SHARKY_COL_STATUS_TX,
+    NULL
+    );
+  snprintf (PathBuf, sizeof (PathBuf), "%s/preview_16g_1tb_win_macos_en.ppm", OutDir);
+  WritePpm (PathBuf, &Fb);
+
   /* cleared: post-clear 100% pure black (0x00000000) */
   SharkyMenuClearFramebuffer (&Fb);
   for (size_t i = 0u; i < (size_t)W * (size_t)H; i++) {
@@ -865,6 +904,98 @@ main (int argc, char **argv)
     free (Inc);
     free (Ref);
     printf ("[PASS] Rich 5-item Glassmorphic+Utility dirty-rect parity (countdown ring + default toggle + utility focus)\n");
+  }
+
+  /* Verify SharkyParseUniXnuToml() against real cd88cg15-acd unixnu.toml + edge cases */
+  {
+    static const char kRealToml[] =
+      "version = 1\n"
+      "[boot]\n"
+      "timeout = 1\n"
+      "default = \"xnu\"\n"
+      "[ui]\n"
+      "theme = \"oc-like\"\n"
+      "[kits]\n"
+      "autoload = false\n"
+      "[[entry]]\n"
+      "id = \"xnu\"\n"
+      "title = \"Boot\"\n"
+      "type = \"xnu\"\n"
+      "path = \"Payloads/kernel.macho\"\n"
+      "initrd = \"Payloads/scratch-data.img\"\n"
+      "args = \"gpu-acd=1 awdl=1 native-ufs-ah8=15 wifi-aspm=1 dpu-vblank=1 uefi-watchdog=1 fingerprint=1\"\n"
+      "[[entry]]\n"
+      "id = \"reset\"\n"
+      "title = \"Restart\"\n"
+      "type = \"action\"\n"
+      "action = \"reset\"\n";
+
+    SHARKY_UNIXNU_ENTRY Ent;
+    assert (SharkyParseUniXnuToml (kRealToml, strlen (kRealToml), &Ent) == 1u);
+    assert (Ent.Valid == 1u);
+    assert (strcmp (Ent.Id, "xnu") == 0);
+    assert (strcmp (Ent.Title, "Boot") == 0);
+    assert (strcmp (Ent.KernelPath, "\\EFI\\UniXNU\\Payloads\\kernel.macho") == 0);
+    assert (strcmp (Ent.InitrdPath, "\\EFI\\UniXNU\\Payloads\\scratch-data.img") == 0);
+    assert (strstr (Ent.Args, "uefi-watchdog=1") != NULL);
+    assert (strstr (Ent.Args, "gpu-acd=1") != NULL);
+
+    /* Multi-entry selection honors [boot] default="second" + absolute paths + BOM */
+    static const char kMultiToml[] =
+      "\xEF\xBB\xBF"
+      "[boot]\n"
+      "default = \"second\" # comment\n"
+      "[[entry]]\n"
+      "id = \"first\"\n"
+      "title = \"macOS Safe\"\n"
+      "type = \"xnu\"\n"
+      "path = \"Payloads/safe.macho\"\n"
+      "[[entry]]\n"
+      "id = \"second\"\n"
+      "title = \"macOS 27.3 ACD\"\n"
+      "type = \"xnu\"\n"
+      "path = \"/EFI/UniXNU/Payloads/acd.macho\"\n"
+      "initrd = \"/EFI/UniXNU/Payloads/scratch.img\"\n"
+      "args = \"gpu-acd=1\"\n";
+    assert (SharkyParseUniXnuToml (kMultiToml, strlen (kMultiToml), &Ent) == 1u);
+    assert (strcmp (Ent.Id, "second") == 0);
+    assert (strcmp (Ent.Title, "macOS 27.3 ACD") == 0);
+    assert (strcmp (Ent.KernelPath, "\\EFI\\UniXNU\\Payloads\\acd.macho") == 0);
+    assert (strcmp (Ent.InitrdPath, "\\EFI\\UniXNU\\Payloads\\scratch.img") == 0);
+    assert (strcmp (Ent.Args, "gpu-acd=1") == 0);
+
+    /* Reject config without any type="xnu" entry */
+    static const char kNoXnu[] =
+      "[[entry]]\n"
+      "id = \"reset\"\n"
+      "type = \"action\"\n"
+      "action = \"reset\"\n";
+    assert (SharkyParseUniXnuToml (kNoXnu, strlen (kNoXnu), &Ent) == 0u);
+    assert (Ent.Valid == 0u);
+
+    /* Verify macos_label + default=macos + once=macos round-trip in SharkyBootConfig */
+    SHARKY_BOOT_CFG CfgA, CfgB;
+    SharkyInitBootCfg (&CfgA);
+    static const char kMacCfg[] =
+      "default=macOS\n"
+      "once=macos\n"
+      "timeout=5\n"
+      "lang=zh\n"
+      "macos_label=macOS 27.3 Sequoia\n";
+    SharkyParseBootCfg (kMacCfg, strlen (kMacCfg), &CfgA);
+    assert (strcmp (CfgA.DefaultMatch, "macOS") == 0);
+    assert (strcmp (CfgA.OnceMatch, "macos") == 0);
+    assert (strcmp (CfgA.MacOsLabel, "macOS 27.3 Sequoia") == 0);
+    char OutCfg[1024];
+    size_t OutLen = SharkyFormatBootCfg (&CfgA, OutCfg, sizeof (OutCfg));
+    assert (OutLen > 0u);
+    SharkyInitBootCfg (&CfgB);
+    SharkyParseBootCfg (OutCfg, OutLen, &CfgB);
+    assert (strcmp (CfgB.MacOsLabel, "macOS 27.3 Sequoia") == 0);
+    assert (strcmp (CfgB.DefaultMatch, "macOS") == 0);
+    assert (strcmp (CfgB.OnceMatch, "macos") == 0);
+
+    printf ("[PASS] SharkyParseUniXnuToml() & macos_label/once=macos config round-trip\n");
   }
   return 0;
 }
