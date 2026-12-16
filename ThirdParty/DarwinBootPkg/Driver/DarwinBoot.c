@@ -463,13 +463,16 @@ GetMap (EFI_MEMORY_DESCRIPTOR **Map, UINTN *Capacity, UINTN *Size, UINTN *Key, U
   EFI_STATUS Status;
   UINT32     Version;
   UINTN      Attempt;
+  UINTN      ExtraStride;
 
   for (Attempt = 0; Attempt < 3; Attempt++) {
     *Size = *Capacity;
+    *Stride = 0;
     Status = gBS->GetMemoryMap (Size, *Map, Key, Stride, &Version);
     if (Status != EFI_BUFFER_TOO_SMALL) { return Status; }
     if (*Map != NULL) { FreePool (*Map); }
-    *Capacity = *Size + 48 * sizeof (EFI_MEMORY_DESCRIPTOR);
+    ExtraStride = ((*Stride > sizeof (EFI_MEMORY_DESCRIPTOR)) && (*Stride <= 1024)) ? *Stride : sizeof (EFI_MEMORY_DESCRIPTOR);
+    *Capacity = *Size + 96 * ExtraStride;
     *Map = AllocatePool (*Capacity);
     if (*Map == NULL) { return EFI_OUT_OF_RESOURCES; }
   }
@@ -1139,12 +1142,20 @@ Boot (
   BOOLEAN                         OutsideBootServices;
   BOOLEAN                         ReleaseOutsideSplashTail;
   BOOLEAN                         ReleaseOutsideUnusedPil;
+  BOOLEAN                         ReleaseOutsideFdtReclaim;
+  BOOLEAN                         VolumeIsLogicalPartition;
+  BOOLEAN                         HasFdtInitrd;
   UINT64                          FirmwareFdt;
   UINT64                          VideoBytes;
   UINT64                          SplashTailBytes;
   UINT64                          UnusedPilBytes;
+  UINT64                          FdtReclaimBytes;
   DARWIN_PHYS_RANGE               UnusedPil[8];
   UINTN                           UnusedPilCount;
+  DARWIN_PHYS_RANGE               OutsideKept[DARWIN_OUTSIDE_KEPT_MAX];
+  UINTN                           OutsideKeptCount;
+  DARWIN_PHYS_RANGE               FdtReclaim[32];
+  UINTN                           FdtReclaimCount;
 
   (VOID)This;
   if ((Request == NULL) || (Request->Volume == NULL) || (Request->KernelPath == NULL)) { return EFI_INVALID_PARAMETER; }
@@ -1211,8 +1222,12 @@ Boot (
   InputsOffset = MAX_UINTN;
   OutsideOffset = MAX_UINTN;
   OutsideCapacity = 0;
+  OutsideKeptCount = 0;
   if (!FindOutsideTable (Tree, TreeSize, &OutsideOffset, &OutsideCapacity)) { OutsideOffset = MAX_UINTN; }
   if (!AdtNode (Tree, TreeSize, &Offset, 0, 3, &RamdiskOffset, &TrustCacheOffset, &AddonOffset, &PolicyOffset, &WindowSize, &WindowFloor, &KeepPacked, &ExcludedOffset, &ExcludedCapacity, &InputsOffset) || (Offset != TreeSize)) { Status = EFI_COMPROMISED_DATA; goto Fail; }
+  if (OutsideOffset != MAX_UINTN) {
+    OutsideKeptCount = DarwinAdtFindOutsideKept (Tree, TreeSize, OutsideKept, ARRAY_SIZE (OutsideKept));
+  }
   if ((WindowFloor != 0) && (ExcludedOffset == MAX_UINTN)) { Status = EFI_COMPROMISED_DATA; goto Fail; }
   if (KeepPacked && (!RamdiskPacked || (RamdiskOffset == MAX_UINTN))) { Status = EFI_COMPROMISED_DATA; goto Fail; }
   if (WindowSize == 0) { WindowSize = WINDOW_SIZE; }
@@ -1404,11 +1419,28 @@ Boot (
   }
   Print (L"DARWINBOOT: ARM64 va=0x%lx pa=0x%lx args=0x%lx entry=0x%lx owned=0x%lx\n",
          Kernel.Base, Address, ArgsAddress, Address + Kernel.Entry - Kernel.Base, (UINT64)WindowSize);
+  VolumeIsLogicalPartition = FALSE;
+  {
+    EFI_BLOCK_IO_PROTOCOL  *BlockIo;
+    if (!EFI_ERROR (gBS->HandleProtocol (Request->Volume, &gEfiBlockIoProtocolGuid, (VOID **)&BlockIo)) &&
+        (BlockIo != NULL) && (BlockIo->Media != NULL) &&
+        BlockIo->Media->MediaPresent && BlockIo->Media->LogicalPartition) {
+      VolumeIsLogicalPartition = TRUE;
+    }
+  }
+  HasFdtInitrd = FALSE;
+  if (FirmwareFdt != 0) {
+    UINT64  InitrdStart;
+    UINT64  InitrdEnd;
+    HasFdtInitrd = DarwinFdtInitrd ((CONST UINT8 *)(UINTN)FirmwareFdt, &InitrdStart, &InitrdEnd);
+  }
   ReleaseOutsidePayload = (InputsOffset != MAX_UINTN) && (OutsideOffset != MAX_UINTN) &&
                           !DarwinBootArgDisabled (CommandLine, "payload-disk-outside=0");
   OutsideBootServices = (OutsideOffset != MAX_UINTN) &&
                         !DarwinBootArgDisabled (CommandLine, "outside-bs=0");
-  if (OutsideBootServices && (Inputs[DARWIN_INPUT_PAYLOAD_DISK].Size == 0)) {
+  if (OutsideBootServices &&
+      !DarwinAllowOutsideBootServices (OutsideBootServices, Inputs[DARWIN_INPUT_PAYLOAD_DISK].Size,
+                                       VolumeIsLogicalPartition, HasFdtInitrd)) {
     Print (L"DARWINBOOT: payload disk not located; disabling outside-bs for safety\n");
     OutsideBootServices = FALSE;
   }
@@ -1416,10 +1448,35 @@ Boot (
                              !DarwinBootArgDisabled (CommandLine, "outside-splash-tail=0");
   ReleaseOutsideUnusedPil = (OutsideOffset != MAX_UINTN) &&
                             DarwinBootArgDisabled (CommandLine, "outside-unused-pil=1");
+  ReleaseOutsideFdtReclaim = (OutsideOffset != MAX_UINTN) &&
+                             !DarwinBootArgDisabled (CommandLine, "outside-fdt-reclaim=0");
   VideoBytes = ((Video[0] != 0) && (Video[2] != 0) && (Video[4] != 0) && (Video[2] <= MAX_UINT64 / Video[4])) ?
                (Video[2] * Video[4]) : 0;
   UnusedPilCount = (ReleaseOutsideUnusedPil && (FirmwareFdt != 0)) ?
                    DarwinFdtUnusedPil ((CONST UINT8 *)(UINTN)FirmwareFdt, UnusedPil, ARRAY_SIZE (UnusedPil)) : 0;
+  FdtReclaimBytes = 0;
+  FdtReclaimCount = 0;
+  if (ReleaseOutsideFdtReclaim && (FirmwareFdt != 0)) {
+    DARWIN_PHYS_RANGE  ReclaimEx[DARWIN_INPUT_COUNT + DARWIN_OUTSIDE_KEPT_MAX];
+    UINTN              ReclaimExCount = 0;
+    for (Index = 0; Index < DARWIN_INPUT_COUNT; Index++) {
+      if (Inputs[Index].Size != 0) {
+        ReclaimEx[ReclaimExCount].Base = Inputs[Index].Base;
+        ReclaimEx[ReclaimExCount].Size = Inputs[Index].Size;
+        ReclaimExCount++;
+      }
+    }
+    for (Index = 0; Index < OutsideKeptCount; Index++) {
+      ReclaimEx[ReclaimExCount++] = OutsideKept[Index];
+    }
+    FdtReclaimCount = DarwinFdtShengReclaimRanges (
+                        (CONST UINT8 *)(UINTN)FirmwareFdt,
+                        FirmwareFdt,
+                        ReclaimEx,
+                        ReclaimExCount,
+                        FdtReclaim,
+                        ARRAY_SIZE (FdtReclaim));
+  }
   if (InputsOffset != MAX_UINTN) {
     // The inputs as this map gives them; the records XNU reads come from the map ExitBootServices accepts.
     DarwinDescribeInputs (Map, &MapSize, Capacity, Stride, Address, WindowSize, ExcludedOffset != MAX_UINTN, Inputs);
@@ -1437,13 +1494,19 @@ Boot (
   if (OutsideOffset != MAX_UINTN) {
     // As this map gives it; the table XNU reads comes from the map ExitBootServices accepts.
     {
-      DARWIN_PHYS_RANGE  InputEx[DARWIN_INPUT_COUNT];
+      DARWIN_PHYS_RANGE  InputEx[DARWIN_INPUT_COUNT + DARWIN_OUTSIDE_KEPT_MAX];
       UINTN              InputExCount = CollectUnreleasedInputs (Inputs, ReleaseOutsidePayload, InputEx);
+      UINTN              KeptIdx;
+      for (KeptIdx = 0; KeptIdx < OutsideKeptCount; KeptIdx++) {
+        InputEx[InputExCount++] = OutsideKept[KeptIdx];
+      }
       SplashTailBytes = (ReleaseOutsideSplashTail && (FirmwareFdt != 0)) ?
                         DarwinReleaseOutsideSplashTail (Map, &MapSize, Capacity, Stride, Address, WindowSize,
                                                         (CONST UINT8 *)(UINTN)FirmwareFdt, Video[0], VideoBytes, SIZE_2MB) : 0;
       UnusedPilBytes = (UnusedPilCount != 0) ?
                        DarwinReleaseOutsideReservedRanges (Map, &MapSize, Capacity, Stride, Address, WindowSize, UnusedPil, UnusedPilCount) : 0;
+      FdtReclaimBytes = (FdtReclaimCount != 0) ?
+                        DarwinReleaseOutsideShengFdtReclaim (Map, &MapSize, Capacity, Stride, Address, WindowSize, FdtReclaim, FdtReclaimCount) : 0;
       OutsideCount = DarwinOutsideRangesEx (
                        Map, MapSize, Stride, Address, WindowSize,
                        OutsideBootServices ? EFI_PAGE_SIZE : SIZE_64KB,
@@ -1452,9 +1515,9 @@ Boot (
                        InputEx, InputExCount,
                        (UINT8 *)(UINTN)(TreeAddress + OutsideOffset), OutsideCapacity, &OutsideBytes);
     }
-    Print (L"DARWINBOOT: free memory outside the window: %lu ranges of %lu, 0x%lx bytes (fdt=0x%lx bs=%u splash-tail=0x%lx pil=0x%lx)\n",
+    Print (L"DARWINBOOT: free memory outside the window: %lu ranges of %lu, 0x%lx bytes (fdt=0x%lx bs=%u splash-tail=0x%lx pil=0x%lx fdt-reclaim=0x%lx kept=%lu)\n",
            (UINT64)OutsideCount, (UINT64)OutsideCapacity, OutsideBytes, FirmwareFdt,
-           OutsideBootServices ? 1U : 0U, SplashTailBytes, UnusedPilBytes);
+           OutsideBootServices ? 1U : 0U, SplashTailBytes, UnusedPilBytes, FdtReclaimBytes, (UINT64)OutsideKeptCount);
     for (Offset = 0; Offset + Stride <= MapSize; Offset += Stride) {
       CONST EFI_MEMORY_DESCRIPTOR  *Desc = (CONST EFI_MEMORY_DESCRIPTOR *)((CONST UINT8 *)Map + Offset);
       UINT64  DStart = Desc->PhysicalStart;
@@ -1537,14 +1600,21 @@ Boot (
     }
     if (OutsideOffset != MAX_UINTN) {
       {
-        DARWIN_PHYS_RANGE  InputEx[DARWIN_INPUT_COUNT];
+        DARWIN_PHYS_RANGE  InputEx[DARWIN_INPUT_COUNT + DARWIN_OUTSIDE_KEPT_MAX];
         UINTN              InputExCount = CollectUnreleasedInputs (Inputs, ReleaseOutsidePayload, InputEx);
+        UINTN              KeptIdx;
+        for (KeptIdx = 0; KeptIdx < OutsideKeptCount; KeptIdx++) {
+          InputEx[InputExCount++] = OutsideKept[KeptIdx];
+        }
         if (ReleaseOutsideSplashTail && (FirmwareFdt != 0)) {
           DarwinReleaseOutsideSplashTail (Map, &MapSize, Capacity, Stride, Address, WindowSize,
                                           (CONST UINT8 *)(UINTN)FirmwareFdt, Video[0], VideoBytes, SIZE_2MB);
         }
         if (UnusedPilCount != 0) {
           DarwinReleaseOutsideReservedRanges (Map, &MapSize, Capacity, Stride, Address, WindowSize, UnusedPil, UnusedPilCount);
+        }
+        if (FdtReclaimCount != 0) {
+          DarwinReleaseOutsideShengFdtReclaim (Map, &MapSize, Capacity, Stride, Address, WindowSize, FdtReclaim, FdtReclaimCount);
         }
         OutsideCount = DarwinOutsideRangesEx (
                          Map, MapSize, Stride, Address, WindowSize,

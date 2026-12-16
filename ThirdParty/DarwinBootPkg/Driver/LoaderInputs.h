@@ -475,6 +475,13 @@ DarwinLe32 (CONST UINT8 *Bytes)
   return (UINT32)Bytes[0] | ((UINT32)Bytes[1] << 8) | ((UINT32)Bytes[2] << 16) | ((UINT32)Bytes[3] << 24);
 }
 
+STATIC
+UINT64
+DarwinLe64 (CONST UINT8 *Bytes)
+{
+  return (UINT64)DarwinLe32 (Bytes) | ((UINT64)DarwinLe32 (Bytes + 4) << 32);
+}
+
 // Packed FAT ("UNXNFAT1", UniXNURamDiskDxe uefi-chunks) header and chunk table parsing.
 #define DARWIN_PACKED_FAT_HEADER  24U
 #define DARWIN_PACKED_FAT_CHUNK   (1024U * 1024U)
@@ -676,8 +683,8 @@ DarwinSubtractReservedList (
   UINTN                    MaxOut
   )
 {
-  DARWIN_PHYS_RANGE  WorkA[32];
-  DARWIN_PHYS_RANGE  WorkB[32];
+  DARWIN_PHYS_RANGE  WorkA[64];
+  DARWIN_PHYS_RANGE  WorkB[64];
   UINTN              WorkCount;
   UINTN              I;
   UINTN              J;
@@ -688,7 +695,7 @@ DarwinSubtractReservedList (
   for (I = 0; I < InCount; I++) {
     UINT64  A = In[I].Base;
     UINT64  B;
-    if ((In[I].Size == 0) || (In[I].Size > MAX_UINT64 - A)) { continue; }
+    if ((In[I].Size == 0) || (In[I].Size > MAX_UINT64 - A) || (A > MAX_UINT64 - (EFI_PAGE_SIZE - 1))) { continue; }
     B = (A + In[I].Size) & ~(UINT64)(EFI_PAGE_SIZE - 1);
     A = (A + EFI_PAGE_SIZE - 1) & ~(UINT64)(EFI_PAGE_SIZE - 1);
     if (A >= B) { continue; }
@@ -1150,6 +1157,706 @@ DarwinReleaseOutsideReservedRanges (
       continue;
     }
     Total += DarwinAddOutsideConventional (Map, MapSize, Capacity, Stride, Base, Size, First, Last);
+  }
+  return Total;
+}
+
+#define DARWIN_OUTSIDE_KEPT_MAX  16U
+
+// Decides whether EfiBootServicesCode/Data outside the window may be offered to XNU.
+// On RAM-disk boots (boot volume is not a logical partition, or the firmware FDT carries an initrd),
+// require a located payload disk so an unlocated firmware RAM disk in BootServicesData is never exposed.
+// On GPT/UFS logical-partition boots with no FDT initrd (e.g. standalone unified UEFI booting macOS
+// from ESP), there is no payload RAM disk in BootServicesData, so outside-bs remains safe.
+STATIC
+BOOLEAN
+DarwinAllowOutsideBootServices (
+  BOOLEAN  Requested,
+  UINT64   PayloadDiskSize,
+  BOOLEAN  VolumeIsLogicalPartition,
+  BOOLEAN  HasFdtInitrd
+  )
+{
+  if (!Requested) { return FALSE; }
+  if (PayloadDiskSize != 0) { return TRUE; }
+  return VolumeIsLogicalPartition && !HasFdtInitrd;
+}
+
+STATIC
+BOOLEAN
+DarwinAdtHasNul (CONST UINT8 *PropName)
+{
+  UINTN  Index;
+
+  for (Index = 0; Index < 32; Index++) {
+    if (PropName[Index] == 0) { return TRUE; }
+  }
+  return FALSE;
+}
+
+STATIC
+BOOLEAN
+DarwinAdtPropNameEquals (CONST UINT8 *PropName, CONST CHAR8 *Wanted)
+{
+  UINTN  Index;
+
+  for (Index = 0; Index < 32; Index++) {
+    if (PropName[Index] != (UINT8)Wanted[Index]) { return FALSE; }
+    if (Wanted[Index] == 0) { return TRUE; }
+  }
+  return FALSE;
+}
+
+STATIC
+BOOLEAN
+DarwinAdtWalkOutsideKept (
+  CONST UINT8        *Data,
+  UINTN              Size,
+  UINTN              *Offset,
+  UINTN              Depth,
+  UINTN              ParentPath,
+  BOOLEAN            *FoundChosen,
+  DARWIN_PHYS_RANGE  *Out,
+  UINTN              MaxOut,
+  UINTN              *OutCount
+  )
+{
+  UINT32       Properties;
+  UINT32       Children;
+  UINT32       Length;
+  UINTN        Aligned;
+  UINTN        Index;
+  UINTN        Path;
+  CONST UINT8  *NodeName;
+  UINTN        NodeNameLen;
+  BOOLEAN      HasKept;
+  UINTN        KeptOffset;
+  UINTN        KeptLength;
+
+  if ((Depth > 64) || (*Offset > Size) || (Size - *Offset < 8)) { return FALSE; }
+  Properties = DarwinLe32 (Data + *Offset);
+  Children = DarwinLe32 (Data + *Offset + 4);
+  *Offset += 8;
+  if (Properties > (Size - *Offset) / 36) { return FALSE; }
+
+  NodeName = NULL;
+  NodeNameLen = 0;
+  HasKept = FALSE;
+  KeptOffset = 0;
+  KeptLength = 0;
+  for (Index = 0; Index < Properties; Index++) {
+    CONST UINT8  *PropName;
+    if (Size - *Offset < 36) { return FALSE; }
+    PropName = Data + *Offset;
+    if (!DarwinAdtHasNul (PropName)) { return FALSE; }
+    Length = DarwinLe32 (Data + *Offset + 32) & 0x7FFFFFFFU;
+    *Offset += 36;
+    if ((Length > Size - *Offset) || (Length > 0xFFFFFFFFU - 3U)) { return FALSE; }
+    Aligned = ((UINTN)Length + 3U) & ~(UINTN)3U;
+    if (Aligned > Size - *Offset) { return FALSE; }
+
+    if (DarwinAdtPropNameEquals (PropName, "name")) {
+      if (NodeName != NULL) { return FALSE; }
+      NodeName = Data + *Offset;
+      NodeNameLen = Length;
+    } else if (DarwinAdtPropNameEquals (PropName, "darwinboot-memory-outside-kept")) {
+      if (HasKept) { return FALSE; }
+      HasKept = TRUE;
+      KeptOffset = *Offset;
+      KeptLength = Length;
+    }
+    *Offset += Aligned;
+  }
+
+  Path = 2;
+  if (Depth == 0) {
+    Path = 0;
+  } else if ((Depth == 1) && (ParentPath == 0) && (NodeName != NULL) &&
+             (NodeNameLen == 7) && (CompareMem (NodeName, "chosen", 7) == 0)) {
+    Path = 1;
+  }
+
+  if ((Path == 1) && HasKept) {
+    UINTN  Pos;
+    if (*FoundChosen || ((KeptLength & 15U) != 0)) { return FALSE; }
+    *FoundChosen = TRUE;
+    for (Pos = 0; Pos + 16 <= KeptLength; Pos += 16) {
+      UINT64  RBase = DarwinLe64 (Data + KeptOffset + Pos);
+      UINT64  RSize = DarwinLe64 (Data + KeptOffset + Pos + 8);
+      if (RSize == 0) { continue; }
+      if (RSize > MAX_UINT64 - RBase) { return FALSE; }
+      if (*OutCount < MaxOut) {
+        Out[*OutCount].Base = RBase;
+        Out[*OutCount].Size = RSize;
+        (*OutCount)++;
+      }
+    }
+  }
+
+  if (Children > (Size - *Offset) / 8) { return FALSE; }
+  for (Index = 0; Index < Children; Index++) {
+    if (!DarwinAdtWalkOutsideKept (Data, Size, Offset, Depth + 1, Path, FoundChosen, Out, MaxOut, OutCount)) {
+      return FALSE;
+    }
+  }
+  return TRUE;
+}
+
+// Parses /chosen/darwinboot-memory-outside-kept ((base, size) little-endian UINT64 pairs) from a
+// flattened Apple Device Tree so DarwinOutsideRangesEx can exclude kept ranges (such as Bank 1 low
+// 0x880000000+0x280000000) before top-N slot selection. Fails closed (returns 0) on malformed ADT.
+STATIC
+UINTN
+DarwinAdtFindOutsideKept (
+  CONST UINT8        *Tree,
+  UINTN              TreeSize,
+  DARWIN_PHYS_RANGE  *Out,
+  UINTN              MaxOut
+  )
+{
+  UINTN    Offset;
+  BOOLEAN  FoundChosen;
+  UINTN    Count;
+
+  if ((Tree == NULL) || (TreeSize < 8) || (Out == NULL) || (MaxOut == 0)) { return 0; }
+  Offset = 0;
+  FoundChosen = FALSE;
+  Count = 0;
+  if (!DarwinAdtWalkOutsideKept (Tree, TreeSize, &Offset, 0, 2, &FoundChosen, Out, MaxOut, &Count) ||
+      (Offset != TreeSize)) {
+    return 0;
+  }
+  return Count;
+}
+
+STATIC
+BOOLEAN
+DarwinFdtStatusEnabled (CONST UINT8 *Bytes, UINT32 Length)
+{
+  return ((Length == 3) && (CompareMem (Bytes, "ok", 3) == 0)) ||
+         ((Length == 5) && (CompareMem (Bytes, "okay", 5) == 0));
+}
+
+// Derives macOS-only low-bank reclaim ranges for SM8550/sheng from the live ABL v17 FDT, matching
+// uefi-sheng's FDT-backed allowlist without touching the shared UEFI MemoryMapLib (preserving Windows).
+// Intersects FDT /memory low-bank DRAM with allowlisted static carveouts (Display Demura gap0,
+// DBI Dump, Kernel, 0xE7CB0000..0xFF800000, NOMAP FFE00000, and rmtfs when mpss_region is disabled),
+// strictly subtracting every enabled /reserved-memory node, /memreserve/ entry, ADSP DMA 0xD0000000,
+// llcc-lpi-region@ff800000, FDT itself, FDT initrd, and caller-supplied ExtraExclude ranges.
+// Fails closed (returns 0) on malformed/non-sheng FDT or capacity overflow.
+STATIC
+UINTN
+DarwinFdtShengReclaimRanges (
+  CONST UINT8              *Fdt,
+  UINT64                   FdtBase,
+  CONST DARWIN_PHYS_RANGE  *ExtraExclude,
+  UINTN                    ExtraExcludeCount,
+  DARWIN_PHYS_RANGE        *Out,
+  UINTN                    MaxOut
+  )
+{
+  STATIC CONST DARWIN_PHYS_RANGE  ShengAllow[] = {
+    { 0xA3080000ULL, 0x02500000ULL },
+    { 0xA6100000ULL, 0x00F00000ULL },
+    { 0xA8000000ULL, 0x10000000ULL },
+    { 0xE7CB0000ULL, 0x17B50000ULL },
+    { 0xFFE00000ULL, 0x00200000ULL }
+  };
+  UINT32             Total;
+  UINT32             StructOffset;
+  UINT32             StructSize;
+  UINT32             StringsOffset;
+  UINT32             StringsSize;
+  CONST UINT8        *Struct;
+  UINT32             Offset;
+  UINT32             Depth;
+  BOOLEAN            SawEnd;
+  UINT32             RootAddrCells;
+  UINT32             RootSizeCells;
+  BOOLEAN            HasReservedNode;
+  BOOLEAN            InReserved;
+  UINT32             ResAddrCells;
+  UINT32             ResSizeCells;
+  BOOLEAN            HasChosenNode;
+  BOOLEAN            InChosen;
+  BOOLEAN            HasInitrdStart;
+  BOOLEAN            HasInitrdEnd;
+  UINT64             InitrdStart;
+  UINT64             InitrdEnd;
+  BOOLEAN            FoundMemory;
+  BOOLEAN            MemIsMemory;
+  BOOLEAN            MemEnabled;
+  BOOLEAN            MemRegInvalid;
+  DARWIN_PHYS_RANGE  MemNodeRegs[32];
+  UINTN              MemNodeRegCount;
+  BOOLEAN            ResNodeDisabled;
+  BOOLEAN            ResNodeIsMpss;
+  BOOLEAN            ResNodeRegInvalid;
+  DARWIN_PHYS_RANGE  ResNodeRegs[16];
+  UINTN              ResNodeRegCount;
+  BOOLEAN            SawMpssDisabled;
+  BOOLEAN            SawMpssEnabled;
+  DARWIN_PHYS_RANGE  Mem[64];
+  UINTN              MemCount;
+  DARWIN_PHYS_RANGE  Exclude[256];
+  UINTN              ExcludeCount;
+  DARWIN_PHYS_RANGE  Allow[8];
+  UINTN              AllowCount;
+  DARWIN_PHYS_RANGE  Cand[32];
+  UINTN              CandCount;
+  UINTN              OutCount;
+  UINTN              I;
+  UINTN              J;
+  UINTN              Merged;
+  BOOLEAN            HasHighBank;
+  UINT64             TotalDram;
+
+  if ((Fdt == NULL) || (Out == NULL) || (MaxOut == 0) ||
+      ((ExtraExclude == NULL) && (ExtraExcludeCount != 0)) ||
+      (DarwinBe32 (Fdt) != 0xD00DFEED)) {
+    return 0;
+  }
+  Total = DarwinBe32 (Fdt + 4);
+  StructOffset = DarwinBe32 (Fdt + 8);
+  StringsOffset = DarwinBe32 (Fdt + 12);
+  StringsSize = DarwinBe32 (Fdt + 32);
+  StructSize = DarwinBe32 (Fdt + 36);
+  if ((Total < 40) || (Total > DARWIN_FDT_LIMIT) || (DarwinBe32 (Fdt + 20) < 17) || (DarwinBe32 (Fdt + 24) > 17) ||
+      (StructOffset < 40) || (StructOffset & 3) || (StructOffset > Total) || (StructSize > Total - StructOffset) ||
+      (StringsOffset < 40) || (StringsOffset > Total) || (StringsSize > Total - StringsOffset)) {
+    return 0;
+  }
+
+  ExcludeCount = 0;
+  if (!DarwinFdtCollectMemReserve (Fdt, Total, Exclude, &ExcludeCount, (sizeof (Exclude) / sizeof ((Exclude)[0])))) {
+    return 0;
+  }
+
+  Struct = Fdt + StructOffset;
+  Depth = 0;
+  SawEnd = FALSE;
+  RootAddrCells = 0;
+  RootSizeCells = 0;
+  HasReservedNode = FALSE;
+  InReserved = FALSE;
+  ResAddrCells = 0;
+  ResSizeCells = 0;
+  HasChosenNode = FALSE;
+  InChosen = FALSE;
+  HasInitrdStart = FALSE;
+  HasInitrdEnd = FALSE;
+  InitrdStart = 0;
+  InitrdEnd = 0;
+  FoundMemory = FALSE;
+  MemIsMemory = FALSE;
+  MemEnabled = TRUE;
+  MemRegInvalid = FALSE;
+  MemNodeRegCount = 0;
+  ResNodeDisabled = FALSE;
+  ResNodeIsMpss = FALSE;
+  ResNodeRegInvalid = FALSE;
+  ResNodeRegCount = 0;
+  SawMpssDisabled = FALSE;
+  SawMpssEnabled = FALSE;
+  MemCount = 0;
+
+  for (Offset = 0; StructSize - Offset >= 4; ) {
+    UINT32  Token = DarwinBe32 (Struct + Offset);
+    Offset += 4;
+    if (Token == 4) { continue; }
+    if (Token == 1) {
+      UINT32  Name = Offset;
+      while ((Offset < StructSize) && (Struct[Offset] != 0)) { Offset++; }
+      if ((Offset >= StructSize) || (Depth >= 64)) { return 0; }
+      Depth++;
+      if ((Depth == 1) && (Offset != Name)) { return 0; }
+      if (Depth == 2) {
+        MemIsMemory = FALSE;
+        MemEnabled = TRUE;
+        MemRegInvalid = FALSE;
+        MemNodeRegCount = 0;
+        if (DarwinNodeNameMatch (Struct + Name, Offset - Name, "reserved-memory")) {
+          if (HasReservedNode) { return 0; }
+          HasReservedNode = TRUE;
+          InReserved = TRUE;
+          ResAddrCells = 0;
+          ResSizeCells = 0;
+        } else if (DarwinNodeNameMatch (Struct + Name, Offset - Name, "chosen")) {
+          if (HasChosenNode) { return 0; }
+          HasChosenNode = TRUE;
+          InChosen = TRUE;
+        }
+      } else if (InReserved && (Depth == 3)) {
+        UINTN  NLen = 0;
+        while ((Name + NLen < Offset) && (Struct[Name + NLen] != '@')) { NLen++; }
+        ResNodeDisabled = FALSE;
+        ResNodeRegInvalid = FALSE;
+        ResNodeRegCount = 0;
+        ResNodeIsMpss = DarwinNodeNameMatch (Struct + Name, NLen, "mpss_region") ||
+                        DarwinNodeNameMatch (Struct + Name, NLen, "mpss-region");
+      }
+      if ((Offset + 4U < Offset) || (((Offset + 4U) & ~3U) > StructSize)) { return 0; }
+      Offset = (Offset + 4U) & ~3U;
+    } else if (Token == 2) {
+      if (Depth == 0) { return 0; }
+      if (InReserved && (Depth == 3)) {
+        if (ResNodeIsMpss) {
+          if (ResNodeDisabled) { SawMpssDisabled = TRUE; } else { SawMpssEnabled = TRUE; }
+        }
+        if (!ResNodeDisabled) {
+          if (ResNodeRegInvalid) { return 0; }
+          for (I = 0; I < ResNodeRegCount; I++) {
+            UINT64  RBase = ResNodeRegs[I].Base;
+            UINT64  RSize = ResNodeRegs[I].Size;
+            if (RSize == 0) { continue; }
+            if ((RSize > MAX_UINT64 - RBase) ||
+                (ExcludeCount >= (sizeof (Exclude) / sizeof ((Exclude)[0])))) {
+              return 0;
+            }
+            Exclude[ExcludeCount].Base = RBase;
+            Exclude[ExcludeCount].Size = RSize;
+            ExcludeCount++;
+          }
+        }
+      } else if (Depth == 2) {
+        if (InReserved) {
+          InReserved = FALSE;
+        } else if (InChosen) {
+          InChosen = FALSE;
+        } else if (MemIsMemory && MemEnabled) {
+          if ((RootAddrCells != 2) || (RootSizeCells != 2) || MemRegInvalid) { return 0; }
+          FoundMemory = TRUE;
+          for (I = 0; I < MemNodeRegCount; I++) {
+            UINT64  MBase = MemNodeRegs[I].Base;
+            UINT64  MSize = MemNodeRegs[I].Size;
+            UINT64  MEnd;
+            if (MSize == 0) { continue; }
+            if ((MSize > MAX_UINT64 - MBase) ||
+                (MemCount >= (sizeof (Mem) / sizeof ((Mem)[0])))) {
+              return 0;
+            }
+            MEnd = MBase + MSize;
+            if (!(((MBase >= 0x80000000ULL) && (MEnd <= 0x100000000ULL)) ||
+                  ((MBase >= 0x880000000ULL) && (MEnd <= 0x1000000000ULL)))) {
+              return 0;
+            }
+            Mem[MemCount].Base = MBase;
+            Mem[MemCount].Size = MSize;
+            MemCount++;
+          }
+        }
+      }
+      Depth--;
+    } else if (Token == 3) {
+      UINT32  Length;
+      UINT32  PName;
+      UINT32  Aligned;
+      if ((Depth == 0) || (StructSize - Offset < 8)) { return 0; }
+      Length = DarwinBe32 (Struct + Offset);
+      PName = DarwinBe32 (Struct + Offset + 4);
+      Offset += 8;
+      if ((Length > StructSize - Offset) || (PName >= StringsSize) || (Length + 3U < Length)) { return 0; }
+      Aligned = (Length + 3U) & ~3U;
+      if (Aligned > StructSize - Offset) { return 0; }
+
+      if (Depth == 1) {
+        if (DarwinFdtName (Fdt + StringsOffset, StringsSize, PName, "#address-cells", sizeof ("#address-cells"))) {
+          if (Length != 4) { return 0; }
+          RootAddrCells = DarwinBe32 (Struct + Offset);
+        } else if (DarwinFdtName (Fdt + StringsOffset, StringsSize, PName, "#size-cells", sizeof ("#size-cells"))) {
+          if (Length != 4) { return 0; }
+          RootSizeCells = DarwinBe32 (Struct + Offset);
+        }
+      } else if (InReserved && (Depth == 2)) {
+        if (DarwinFdtName (Fdt + StringsOffset, StringsSize, PName, "#address-cells", sizeof ("#address-cells"))) {
+          if (Length != 4) { return 0; }
+          ResAddrCells = DarwinBe32 (Struct + Offset);
+        } else if (DarwinFdtName (Fdt + StringsOffset, StringsSize, PName, "#size-cells", sizeof ("#size-cells"))) {
+          if (Length != 4) { return 0; }
+          ResSizeCells = DarwinBe32 (Struct + Offset);
+        }
+      } else if (InReserved && (Depth == 3)) {
+        if (DarwinFdtName (Fdt + StringsOffset, StringsSize, PName, "reg", sizeof ("reg"))) {
+          UINT32  T;
+          if ((ResAddrCells != 2) || (ResSizeCells != 2) || ((Length % 16) != 0)) {
+            ResNodeRegInvalid = TRUE;
+          } else {
+            for (T = 0; T < Length; T += 16) {
+              if (ResNodeRegCount >= (sizeof (ResNodeRegs) / sizeof ((ResNodeRegs)[0]))) {
+                ResNodeRegInvalid = TRUE;
+                break;
+              }
+              ResNodeRegs[ResNodeRegCount].Base = DarwinBe64 (Struct + Offset + T);
+              ResNodeRegs[ResNodeRegCount].Size = DarwinBe64 (Struct + Offset + T + 8);
+              ResNodeRegCount++;
+            }
+          }
+        } else if (DarwinFdtName (Fdt + StringsOffset, StringsSize, PName, "status", sizeof ("status"))) {
+          ResNodeDisabled = (Length == 9) && (CompareMem (Struct + Offset, "disabled", 9) == 0);
+        }
+      } else if (InChosen && (Depth == 2)) {
+        BOOLEAN  IsStart = DarwinFdtName (Fdt + StringsOffset, StringsSize, PName, "linux,initrd-start", sizeof ("linux,initrd-start"));
+        BOOLEAN  IsEnd = DarwinFdtName (Fdt + StringsOffset, StringsSize, PName, "linux,initrd-end", sizeof ("linux,initrd-end"));
+        if (IsStart || IsEnd) {
+          UINT64  Val;
+          if (((Length != 4) && (Length != 8)) || (IsStart ? HasInitrdStart : HasInitrdEnd)) { return 0; }
+          Val = DarwinBe32 (Struct + Offset);
+          if (Length == 8) { Val = (Val << 32) | DarwinBe32 (Struct + Offset + 4); }
+          if (IsStart) { InitrdStart = Val; HasInitrdStart = TRUE; } else { InitrdEnd = Val; HasInitrdEnd = TRUE; }
+        }
+      } else if (Depth == 2) {
+        if (DarwinFdtName (Fdt + StringsOffset, StringsSize, PName, "device_type", sizeof ("device_type"))) {
+          MemIsMemory = (Length == 7) && (CompareMem (Struct + Offset, "memory", 7) == 0);
+        } else if (DarwinFdtName (Fdt + StringsOffset, StringsSize, PName, "status", sizeof ("status"))) {
+          MemEnabled = DarwinFdtStatusEnabled (Struct + Offset, Length);
+        } else if (DarwinFdtName (Fdt + StringsOffset, StringsSize, PName, "reg", sizeof ("reg"))) {
+          UINT32  T;
+          if ((Length == 0) || ((Length % 16) != 0)) {
+            MemRegInvalid = TRUE;
+          } else {
+            for (T = 0; T < Length; T += 16) {
+              if (MemNodeRegCount >= (sizeof (MemNodeRegs) / sizeof ((MemNodeRegs)[0]))) {
+                MemRegInvalid = TRUE;
+                break;
+              }
+              MemNodeRegs[MemNodeRegCount].Base = DarwinBe64 (Struct + Offset + T);
+              MemNodeRegs[MemNodeRegCount].Size = DarwinBe64 (Struct + Offset + T + 8);
+              MemNodeRegCount++;
+            }
+          }
+        }
+      }
+      Offset += Aligned;
+    } else if (Token == 9) {
+      SawEnd = TRUE;
+      break;
+    } else {
+      return 0;
+    }
+  }
+
+  if (!SawEnd || (Depth != 0) || !FoundMemory || (MemCount == 0) || !HasReservedNode ||
+      (RootAddrCells != 2) || (RootSizeCells != 2) || (ResAddrCells != 2) || (ResSizeCells != 2)) {
+    return 0;
+  }
+  if ((HasInitrdStart != HasInitrdEnd) || (HasInitrdStart && (InitrdEnd < InitrdStart))) {
+    return 0;
+  }
+
+  // Sort and coalesce /memory entries; reject overlapping entries and verify SM8550/sheng DRAM geometry.
+  for (I = 1; I < MemCount; I++) {
+    DARWIN_PHYS_RANGE  Key = Mem[I];
+    J = I;
+    while ((J > 0) && (Mem[J - 1].Base > Key.Base)) {
+      Mem[J] = Mem[J - 1];
+      J--;
+    }
+    Mem[J] = Key;
+  }
+  Merged = 0;
+  for (I = 1; I < MemCount; I++) {
+    UINT64  PrevEnd = Mem[Merged].Base + Mem[Merged].Size;
+    if (Mem[I].Base < PrevEnd) { return 0; }
+    if (Mem[I].Base == PrevEnd) {
+      Mem[Merged].Size += Mem[I].Size;
+    } else {
+      Mem[++Merged] = Mem[I];
+    }
+  }
+  MemCount = Merged + 1;
+
+  HasHighBank = FALSE;
+  TotalDram = 0;
+  for (I = 0; I < MemCount; I++) {
+    UINT64  MBase = Mem[I].Base;
+    UINT64  MEnd = MBase + Mem[I].Size;
+    if ((MBase <= 0x8C0000000ULL) && (MEnd >= 0xA00000000ULL)) { HasHighBank = TRUE; }
+    if (Mem[I].Size > MAX_UINT64 - TotalDram) { return 0; }
+    TotalDram += Mem[I].Size;
+  }
+  if (!HasHighBank || (TotalDram < 0x180000000ULL) || (TotalDram > 0x800000000ULL)) {
+    return 0;
+  }
+
+  // Always exclude fixed ADSP DMA buffer (plus board kept guard) and llcc-lpi-region@ff800000.
+  if (ExcludeCount + 2 > (sizeof (Exclude) / sizeof ((Exclude)[0]))) { return 0; }
+  Exclude[ExcludeCount].Base = 0xD0000000ULL;
+  Exclude[ExcludeCount].Size = 0x00011000ULL;
+  ExcludeCount++;
+  Exclude[ExcludeCount].Base = 0xFF800000ULL;
+  Exclude[ExcludeCount].Size = 0x00600000ULL;
+  ExcludeCount++;
+
+  if (FdtBase != 0) {
+    if (((UINT64)Total > MAX_UINT64 - FdtBase) ||
+        (ExcludeCount >= (sizeof (Exclude) / sizeof ((Exclude)[0])))) {
+      return 0;
+    }
+    Exclude[ExcludeCount].Base = FdtBase;
+    Exclude[ExcludeCount].Size = Total;
+    ExcludeCount++;
+  }
+  if (HasInitrdStart && (InitrdEnd > InitrdStart)) {
+    if (ExcludeCount >= (sizeof (Exclude) / sizeof ((Exclude)[0]))) { return 0; }
+    Exclude[ExcludeCount].Base = InitrdStart;
+    Exclude[ExcludeCount].Size = InitrdEnd - InitrdStart;
+    ExcludeCount++;
+  }
+  for (I = 0; I < ExtraExcludeCount; I++) {
+    if (ExtraExclude[I].Size == 0) { continue; }
+    if ((ExtraExclude[I].Size > MAX_UINT64 - ExtraExclude[I].Base) ||
+        (ExcludeCount >= (sizeof (Exclude) / sizeof ((Exclude)[0])))) {
+      return 0;
+    }
+    Exclude[ExcludeCount++] = ExtraExclude[I];
+  }
+
+  // Assemble allowlisted sheng carveout windows (rmtfs gated on mpss_region being disabled).
+  AllowCount = 0;
+  for (I = 0; I < (sizeof (ShengAllow) / sizeof ((ShengAllow)[0])); I++) {
+    Allow[AllowCount++] = ShengAllow[I];
+  }
+  if (SawMpssDisabled && !SawMpssEnabled) {
+    Allow[AllowCount].Base = 0xCCD00000ULL;
+    Allow[AllowCount].Size = 0x00280000ULL;
+    AllowCount++;
+  }
+
+  // Intersect allowlist with FDT low-bank DRAM [0x80000000, 0x100000000).
+  CandCount = 0;
+  for (I = 0; I < AllowCount; I++) {
+    UINT64  WBase = Allow[I].Base;
+    UINT64  WEnd = WBase + Allow[I].Size;
+    for (J = 0; J < MemCount; J++) {
+      UINT64  MBase = Mem[J].Base;
+      UINT64  MEnd = MBase + Mem[J].Size;
+      UINT64  A;
+      UINT64  B;
+      if ((MBase >= 0x100000000ULL) || (MEnd <= 0x80000000ULL)) { continue; }
+      if (MBase < 0x80000000ULL) { MBase = 0x80000000ULL; }
+      if (MEnd > 0x100000000ULL) { MEnd = 0x100000000ULL; }
+      A = (WBase > MBase) ? WBase : MBase;
+      B = (WEnd < MEnd) ? WEnd : MEnd;
+      if (A < B) {
+        if (CandCount >= (sizeof (Cand) / sizeof ((Cand)[0]))) { return 0; }
+        Cand[CandCount].Base = A;
+        Cand[CandCount].Size = B - A;
+        CandCount++;
+      }
+    }
+  }
+  if (CandCount == 0) { return 0; }
+
+  OutCount = 0;
+  if (!DarwinSubtractReservedList (Cand, CandCount, Exclude, ExcludeCount, Out, &OutCount, MaxOut)) {
+    return 0;
+  }
+  return OutCount;
+}
+
+// Reclaims FDT-validated sheng carveout ranges outside [Base, Base + Size) by appending synthetic
+// EfiConventionalMemory descriptors for every page-aligned subrange not covered by any non-reserved
+// (or runtime-attributed) descriptor in Map. This reclaims both EfiReservedMemoryType descriptors
+// and NoHob/unlisted gaps (such as DBI Dump and HobOnlyNoCacheSetting regions) while strictly
+// preserving Runtime/ACPI/MMIO/Unusable/BootServices/Loader/Conventional descriptors without overlap.
+STATIC
+UINT64
+DarwinReleaseOutsideShengFdtReclaim (
+  VOID                     *Map,
+  UINTN                    *MapSize,
+  UINTN                    Capacity,
+  UINTN                    Stride,
+  UINT64                   Base,
+  UINT64                   Size,
+  CONST DARWIN_PHYS_RANGE  *Ranges,
+  UINTN                    Count
+  )
+{
+  UINTN   Index;
+  UINTN   Offset;
+  UINT64  Total;
+
+  if ((Map == NULL) || (MapSize == NULL) || (Ranges == NULL) || (Count == 0) ||
+      (Stride < sizeof (EFI_MEMORY_DESCRIPTOR)) || (*MapSize > Capacity)) {
+    return 0;
+  }
+  Total = 0;
+  for (Index = 0; Index < Count; Index++) {
+    DARWIN_PHYS_RANGE  WorkA[32];
+    DARWIN_PHYS_RANGE  WorkB[32];
+    UINTN              WorkCount;
+    UINTN              CurMapSize;
+    UINT64             First;
+    UINT64             Last;
+    UINTN              K;
+    BOOLEAN            Overflow;
+
+    if ((Ranges[Index].Size == 0) || (Ranges[Index].Size > MAX_UINT64 - Ranges[Index].Base) ||
+        (Ranges[Index].Base > MAX_UINT64 - (EFI_PAGE_SIZE - 1))) {
+      continue;
+    }
+    First = (Ranges[Index].Base + EFI_PAGE_SIZE - 1) & ~(UINT64)(EFI_PAGE_SIZE - 1);
+    Last = (Ranges[Index].Base + Ranges[Index].Size) & ~(UINT64)(EFI_PAGE_SIZE - 1);
+    if (First >= Last) { continue; }
+
+    WorkA[0].Base = First;
+    WorkA[0].Size = Last - First;
+    WorkCount = 1;
+    Overflow = FALSE;
+    CurMapSize = *MapSize;
+
+    for (Offset = 0; (Offset + Stride <= CurMapSize) && (WorkCount != 0) && !Overflow; Offset += Stride) {
+      CONST EFI_MEMORY_DESCRIPTOR  *Desc = (CONST EFI_MEMORY_DESCRIPTOR *)((CONST UINT8 *)Map + Offset);
+      UINT64                       DStart;
+      UINT64                       DEnd;
+      UINTN                        NextCount;
+
+      if ((Desc->NumberOfPages == 0) ||
+          (Desc->NumberOfPages > (MAX_UINT64 - Desc->PhysicalStart) / EFI_PAGE_SIZE)) {
+        continue;
+      }
+      if ((Desc->Type == EfiReservedMemoryType) && ((Desc->Attribute & EFI_MEMORY_RUNTIME) == 0)) {
+        continue;
+      }
+      DStart = Desc->PhysicalStart & ~(UINT64)(EFI_PAGE_SIZE - 1);
+      DEnd = Desc->PhysicalStart + Desc->NumberOfPages * EFI_PAGE_SIZE;
+      DEnd = (DEnd <= MAX_UINT64 - (EFI_PAGE_SIZE - 1)) ? ((DEnd + EFI_PAGE_SIZE - 1) & ~(UINT64)(EFI_PAGE_SIZE - 1)) : MAX_UINT64;
+      if ((DEnd <= First) || (DStart >= Last)) {
+        continue;
+      }
+
+      NextCount = 0;
+      for (K = 0; K < WorkCount; K++) {
+        UINT64  A = WorkA[K].Base;
+        UINT64  B = A + WorkA[K].Size;
+        if ((DEnd <= A) || (DStart >= B)) {
+          if (NextCount >= (sizeof (WorkB) / sizeof ((WorkB)[0]))) { Overflow = TRUE; break; }
+          WorkB[NextCount++] = WorkA[K];
+        } else {
+          if (A < DStart) {
+            if (NextCount >= (sizeof (WorkB) / sizeof ((WorkB)[0]))) { Overflow = TRUE; break; }
+            WorkB[NextCount].Base = A;
+            WorkB[NextCount].Size = DStart - A;
+            NextCount++;
+          }
+          if (DEnd < B) {
+            if (NextCount >= (sizeof (WorkB) / sizeof ((WorkB)[0]))) { Overflow = TRUE; break; }
+            WorkB[NextCount].Base = DEnd;
+            WorkB[NextCount].Size = B - DEnd;
+            NextCount++;
+          }
+        }
+      }
+      if (!Overflow) {
+        WorkCount = NextCount;
+        for (K = 0; K < WorkCount; K++) { WorkA[K] = WorkB[K]; }
+      }
+    }
+    if (Overflow) { continue; }
+    for (K = 0; K < WorkCount; K++) {
+      Total += DarwinAddOutsideConventional (Map, MapSize, Capacity, Stride, Base, Size,
+                                             WorkA[K].Base, WorkA[K].Base + WorkA[K].Size);
+    }
   }
   return Total;
 }
