@@ -61,8 +61,8 @@ def is_portrait_light_manga(im: Image.Image) -> bool:
     return (low_sat / total) >= 0.85 and (border_bright / max(1, border_total)) >= 0.55
 
 
-def build_manga_fg_alpha(gray: Image.Image, thresh: int = 232) -> Image.Image:
-    """Separate outer white paper via 4-edge flood-fill with clean anti-aliased fringe."""
+def build_manga_fg_alpha(gray: Image.Image, thresh: int = 224) -> Image.Image:
+    """Separate outer white paper via 4-edge flood-fill, drop floating ink specks, and de-fringe."""
     w, h = gray.size
     px = gray.load()
     visited = bytearray(w * h)
@@ -104,7 +104,45 @@ def build_manga_fg_alpha(gray: Image.Image, thresh: int = 232) -> Image.Image:
                 visited[idx] = 1
                 q.append((x, y + 1))
 
-    # Build hard mask, then softly de-fringe 1px bright border pixels adjacent to outer paper
+    # Drop disconnected floating ink specks/particles (small interior islands not
+    # connected to the main figure and not touching any canvas edge) so the matte
+    # studio backdrop stays 100% spotless with zero stray cutout debris.
+    comp_seen = bytearray(w * h)
+    min_island_area = max(2000, (w * h) // 300)
+    for y in range(h):
+        row = y * w
+        for x in range(w):
+            idx = row + x
+            if visited[idx] or comp_seen[idx]:
+                continue
+            comp_seen[idx] = 1
+            cq: deque[tuple[int, int]] = deque([(x, y)])
+            pts: list[int] = []
+            touches_edge = False
+            while cq:
+                cx, cy = cq.popleft()
+                pts.append(cy * w + cx)
+                if cx == 0 or cy == 0 or cx == w - 1 or cy == h - 1:
+                    touches_edge = True
+                for dy in (-1, 0, 1):
+                    ny = cy + dy
+                    if ny < 0 or ny >= h:
+                        continue
+                    nrow = ny * w
+                    for dx in (-1, 0, 1):
+                        if dx == 0 and dy == 0:
+                            continue
+                        nx = cx + dx
+                        if 0 <= nx < w:
+                            nidx = nrow + nx
+                            if not visited[nidx] and not comp_seen[nidx]:
+                                comp_seen[nidx] = 1
+                                cq.append((nx, ny))
+            if len(pts) < min_island_area and not touches_edge:
+                for p_idx in pts:
+                    visited[p_idx] = 1
+
+    # Build hard mask, then softly de-fringe 2px bright JPEG halo pixels adjacent to outer paper
     alpha = Image.new("L", (w, h), 255)
     apx = alpha.load()
     for y in range(h):
@@ -113,17 +151,24 @@ def build_manga_fg_alpha(gray: Image.Image, thresh: int = 232) -> Image.Image:
             if visited[row + x]:
                 apx[x, y] = 0
             else:
-                # Check if pixel sits directly on the outer paper boundary
                 adj_bg = (
                     (x > 0 and visited[row + x - 1])
                     or (x + 1 < w and visited[row + x + 1])
                     or (y > 0 and visited[row - w + x])
                     or (y + 1 < h and visited[row + w + x])
                 )
-                if adj_bg and px[x, y] > 180:
-                    # Smooth coverage based on ink darkness to eliminate white halo fringe
-                    cov = int(round((255 - px[x, y]) * 255 / max(1, 255 - 140)))
+                if adj_bg and px[x, y] > 165:
+                    cov = int(round((255 - px[x, y]) * 255 / max(1, 255 - 130)))
                     apx[x, y] = clamp_u8(cov)
+
+    # Second 1px de-fringe pass catches light JPEG mosquito pixels just inside the outer contour
+    for y in range(1, h - 1):
+        for x in range(1, w - 1):
+            if apx[x, y] > 0 and px[x, y] > 195:
+                if min(apx[x - 1, y], apx[x + 1, y], apx[x, y - 1], apx[x, y + 1]) < 96:
+                    cov = int(round((255 - px[x, y]) * 255 / max(1, 255 - 150)))
+                    if cov < apx[x, y]:
+                        apx[x, y] = clamp_u8(cov)
 
     # Slight 0.6px Gaussian feather on the outer contour for silky compositing
     soft = alpha.filter(ImageFilter.GaussianBlur(radius=0.6))
@@ -166,9 +211,9 @@ def compose_portrait_manga_nocturne(im: Image.Image, out_w: int, out_h: int) -> 
             b = lum + 2.5
             cpx[x, y] = (clamp_u8(int(round(r))), clamp_u8(int(round(g))), clamp_u8(int(round(b))))
 
-    # 2. Extract foreground manga figure with crisp anti-aliased alpha matte
+    # 2. Extract foreground manga figure with crisp anti-aliased alpha matte (zero floating specks)
     gray = im.convert("L")
-    alpha = build_manga_fg_alpha(gray, thresh=232)
+    alpha = build_manga_fg_alpha(gray, thresh=224)
 
     # Pure crisp neutral monochrome tone mapping (R == G == B: #040404 ink -> #F4F4F4 highlights)
     gpx = gray.load()
