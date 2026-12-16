@@ -3,21 +3,23 @@
 // framebuffer renderer for Xiaomi Pad 6S Pro 12.4 (sheng / SM8550, 3048x2032).
 //
 // Features:
-//   - Starry-night alpine lake wallpaper (610x406 Bayer-dithered RGB565 in
-//     SharkyBootMenuBg.h) with smooth Q8.8 bilinear aspect-cover upscaling.
-//   - True real-time integer frosted-glass cards (4-tap Kawase backdrop blur +
-//     translucent azure/obsidian glass tint + outer luminous cyan glow halo +
-//     left-edge specular highlight strip).
+//   - Matte obsidian-charcoal monochrome anime studio wallpaper (762x508
+//     Bayer-dithered RGB565 in SharkyBootMenuBg.h) with smooth Q8.8 bilinear
+//     aspect-cover upscaling.
+//   - True real-time integer frosted-glass cards (8-tap isotropic backdrop
+//     blur + translucent smoked-charcoal glass tint + luminous silver-white
+//     selection border & soft white outer halo).
 //   - Top creator IP header bar: circular avatar (SharkyBootMenuBrand.h) +
 //     brand name ("幻梦OuO") on top-left; live RTC HH:MM clock + minimalist
 //     vector status icons on top-right.
-//   - Center title with flanking 4-point star sparkles and tapered glow lines,
+//   - Center title with flanking 4-point star sparkles and tapered silver lines,
 //     plus floating live RAM / Storage / SM8550 hardware telemetry line.
 //   - Stacked wide glassmorphic OS cards with native vector Windows 11 /
-//     Xiaomi HyperOS / Linux icons, inline frosted [★ 默认] default badge,
-//     and far-right SDF radio checkmark indicators.
-//   - Smooth 10Hz circular SDF countdown progress ring with live digit +
-//     split inline status text (zero-flicker dirty-rect updates).
+//     macOS / Xiaomi HyperOS / Linux icons, inline frosted [★ 默认] default
+//     badge, and far-right SDF radio checkmark indicators.
+//   - Frosted-glass countdown pill capsule housing a smooth 10Hz circular SDF
+//     progress ring with live digit + split inline status text (zero-flicker
+//     dirty-rect updates).
 //   - Unified segmented frosted-glass utility capsule (Toggle Default |
 //     Fastboot | Power Off) and bottom outlined keycap legend bar.
 //   - 100% pure-black framebuffer clear (0x00000000) before OS handoff.
@@ -35,34 +37,34 @@
 #define SHARKY_MENU_TEXT_MAX    128u
 #define SHARKY_MENU_REF_HEIGHT  2032u
 
-/* Starry-night frosted-glass palette (0x00RRGGBB) */
-#define SHARKY_COL_CANVAS       0x070C1Cu
-#define SHARKY_COL_TITLE        0xF5F9FFu
-#define SHARKY_COL_HW_BG        0x101C36u
-#define SHARKY_COL_HW_BD        0x3C5684u
-#define SHARKY_COL_HW_TX        0xB6C8E4u
-#define SHARKY_COL_CARD_SEL_BG  0x1A3868u
-#define SHARKY_COL_CARD_SEL_BD  0x84D4FFu
+/* Monochrome obsidian-charcoal frosted-glass palette (0x00RRGGBB) */
+#define SHARKY_COL_CANVAS       0x1A1B1Eu
+#define SHARKY_COL_TITLE        0xF7F8FAu
+#define SHARKY_COL_HW_BG        0x222428u
+#define SHARKY_COL_HW_BD        0x52555Cu
+#define SHARKY_COL_HW_TX        0xB8BCC4u
+#define SHARKY_COL_CARD_SEL_BG  0x44464Cu
+#define SHARKY_COL_CARD_SEL_BD  0xECEEF2u
 #define SHARKY_COL_CARD_SEL_TX  0xFFFFFFu
-#define SHARKY_COL_CARD_SEL_SUB 0xAEC4E2u
-#define SHARKY_COL_CARD_UNS_BG  0x0E1A33u
-#define SHARKY_COL_CARD_UNS_BD  0x6580AEu
-#define SHARKY_COL_CARD_UNS_TX  0xE6EEFBu
-#define SHARKY_COL_CARD_UNS_SUB 0x90A4C4u
-#define SHARKY_COL_ACCENT       0x52B6FFu
+#define SHARKY_COL_CARD_SEL_SUB 0xC4C8D0u
+#define SHARKY_COL_CARD_UNS_BG  0x282A2Eu
+#define SHARKY_COL_CARD_UNS_BD  0x7A7E86u
+#define SHARKY_COL_CARD_UNS_TX  0xECEDF0u
+#define SHARKY_COL_CARD_UNS_SUB 0xA0A4ACu
+#define SHARKY_COL_ACCENT       0xE8EAEEu
 #define SHARKY_COL_ACCENT_WIN   0x4EA8FFu
-#define SHARKY_COL_ACCENT_MAC   0xD8E6FAu
+#define SHARKY_COL_ACCENT_MAC   0xE4E6EAu
 #define SHARKY_COL_ACCENT_HYP   0xFF6A20u
 #define SHARKY_COL_ACCENT_LNX   0x38D490u
-#define SHARKY_COL_ACCENT_FB    0xB69CFFu
-#define SHARKY_COL_ACCENT_DEF   0x7CC8FFu
-#define SHARKY_COL_ACCENT_PWR   0xFB8585u
-#define SHARKY_COL_TRACK_BG     0x2B4166u
-#define SHARKY_COL_DIVIDER      0x4D658Eu
-#define SHARKY_COL_HINT_TX      0x99AFCFu
-#define SHARKY_COL_STATUS_TX    0xEDF5FFu
-#define SHARKY_COL_STATUS_MUTED 0x9AB0CEu
-#define SHARKY_COL_STATUS_OK    0x78F0C4u
+#define SHARKY_COL_ACCENT_FB    0xDCDFE4u
+#define SHARKY_COL_ACCENT_DEF   0xDCDFE4u
+#define SHARKY_COL_ACCENT_PWR   0xDCDFE4u
+#define SHARKY_COL_TRACK_BG     0x4E5158u
+#define SHARKY_COL_DIVIDER      0x6C7078u
+#define SHARKY_COL_HINT_TX      0xA6AAB2u
+#define SHARKY_COL_STATUS_TX    0xF4F5F7u
+#define SHARKY_COL_STATUS_MUTED 0xB2B6BEu
+#define SHARKY_COL_STATUS_OK    0xD8F5E6u
 #define SHARKY_COL_STATUS_WARN  0xFCA5A5u
 
 typedef enum {
@@ -585,19 +587,26 @@ SharkySampleBgBilinear256 (sharky_i32 U256, sharky_i32 V256)
   return (R << 16) | (G << 8) | B;
 }
 
-/* Real-time 4-tap bilinear Kawase frosted-glass blur (~22px optical blur radius on 3048x2032). */
+/* Real-time 8-tap isotropic frosted-glass backdrop blur (~18px smooth optical blur on 3048x2032). */
 static inline sharky_u32
 SharkySampleBgGlass256 (sharky_i32 U256, sharky_i32 V256)
 {
-  const sharky_i32 Du = 960; /* 3.75 bg texels ~ 19px on 3048w */
-  const sharky_i32 Dv = 768; /* 3.00 bg texels ~ 15px on 2032h */
-  sharky_u32 S0 = SharkySampleBgBilinear256 (U256 - Du, V256 - Dv);
-  sharky_u32 S1 = SharkySampleBgBilinear256 (U256 + Du, V256 - Dv);
-  sharky_u32 S2 = SharkySampleBgBilinear256 (U256 - Du, V256 + Dv);
-  sharky_u32 S3 = SharkySampleBgBilinear256 (U256 + Du, V256 + Dv);
-  sharky_u32 R = (((S0 >> 16) & 0xFFu) + ((S1 >> 16) & 0xFFu) + ((S2 >> 16) & 0xFFu) + ((S3 >> 16) & 0xFFu) + 2u) >> 2;
-  sharky_u32 G = (((S0 >> 8)  & 0xFFu) + ((S1 >> 8)  & 0xFFu) + ((S2 >> 8)  & 0xFFu) + ((S3 >> 8)  & 0xFFu) + 2u) >> 2;
-  sharky_u32 B = ((S0 & 0xFFu)         + (S1 & 0xFFu)         + (S2 & 0xFFu)         + (S3 & 0xFFu)         + 2u) >> 2;
+  const sharky_i32 Ra = 640; /* 2.50 bg texels (~10px axial on 3048x2032) */
+  const sharky_i32 Rd = 768; /* 3.00 bg texels (~17px diagonal on 3048x2032) */
+  sharky_u32 S0 = SharkySampleBgBilinear256 (U256 - Ra, V256);
+  sharky_u32 S1 = SharkySampleBgBilinear256 (U256 + Ra, V256);
+  sharky_u32 S2 = SharkySampleBgBilinear256 (U256,      V256 - Ra);
+  sharky_u32 S3 = SharkySampleBgBilinear256 (U256,      V256 + Ra);
+  sharky_u32 S4 = SharkySampleBgBilinear256 (U256 - Rd, V256 - Rd);
+  sharky_u32 S5 = SharkySampleBgBilinear256 (U256 + Rd, V256 - Rd);
+  sharky_u32 S6 = SharkySampleBgBilinear256 (U256 - Rd, V256 + Rd);
+  sharky_u32 S7 = SharkySampleBgBilinear256 (U256 + Rd, V256 + Rd);
+  sharky_u32 R = (((S0 >> 16) & 0xFFu) + ((S1 >> 16) & 0xFFu) + ((S2 >> 16) & 0xFFu) + ((S3 >> 16) & 0xFFu) +
+                  ((S4 >> 16) & 0xFFu) + ((S5 >> 16) & 0xFFu) + ((S6 >> 16) & 0xFFu) + ((S7 >> 16) & 0xFFu) + 4u) >> 3;
+  sharky_u32 G = (((S0 >> 8)  & 0xFFu) + ((S1 >> 8)  & 0xFFu) + ((S2 >> 8)  & 0xFFu) + ((S3 >> 8)  & 0xFFu) +
+                  ((S4 >> 8)  & 0xFFu) + ((S5 >> 8)  & 0xFFu) + ((S6 >> 8)  & 0xFFu) + ((S7 >> 8)  & 0xFFu) + 4u) >> 3;
+  sharky_u32 B = ((S0 & 0xFFu)         + (S1 & 0xFFu)         + (S2 & 0xFFu)         + (S3 & 0xFFu) +
+                  (S4 & 0xFFu)         + (S5 & 0xFFu)         + (S6 & 0xFFu)         + (S7 & 0xFFu)         + 4u) >> 3;
   return (R << 16) | (G << 8) | B;
 }
 
@@ -914,18 +923,18 @@ SharkyDrawFrostedCard (
       if (D > GlowW256 + 256) { continue; }
       sharky_u32 Col = Row[Px];
 
-      /* 1. Soft outer cyan glow halo on selected card */
+      /* 1. Soft neutral white outer glow halo on selected card */
       if (IsSelected && D > 0 && GlowW256 > 0 && D < GlowW256) {
         sharky_i64 T = ((GlowW256 - D) * 255) / GlowW256;
-        sharky_u32 Ga = (sharky_u32)((T * T * 102) / (255 * 255));
-        /* Boost glow softly near the luminous left-edge specular light bar */
+        sharky_u32 Ga = (sharky_u32)((T * T * 72) / (255 * 255));
+        /* Subtle boost near the left-edge specular highlight */
         if (SpecV > 0u && Px <= X + 4) {
-          sharky_u32 Extra = (sharky_u32)(((sharky_u64)T * (sharky_u64)SpecV * 95u) / (255u * 255u));
+          sharky_u32 Extra = (sharky_u32)(((sharky_u64)T * (sharky_u64)SpecV * 44u) / (255u * 255u));
           Ga += Extra;
-          if (Ga > 200u) { Ga = 200u; }
+          if (Ga > 136u) { Ga = 136u; }
         }
         if (Ga > 0u) {
-          Col = SharkyBlendRgb (Fb->Format, Col, 0x42AEFFu, Ga);
+          Col = SharkyBlendRgb (Fb->Format, Col, 0xE6E8ECu, Ga);
         }
       }
 
@@ -935,25 +944,25 @@ SharkyDrawFrostedCard (
         continue;
       }
 
-      /* 2. Frosted glass interior: Kawase blurred starry wallpaper + tinted cool navy glass */
+      /* 2. Frosted glass interior: 8-tap blurred wallpaper + neutral smoked-charcoal tint */
       sharky_i32 U256, V256;
       SharkyMapBgCoord256 (Fb->Width, Fb->Height, Px, Py, &U256, &V256);
       sharky_u32 BlurHex = SharkySampleBgGlass256 (U256, V256);
       sharky_u32 GlassHex = SharkyMixHex (BlurHex, TintHex, TintA);
 
-      /* Subtle left-edge inner light wash on selected card */
+      /* Subtle left-edge neutral inner glass sheen on selected card */
       if (IsSelected && SpecV > 0u && Px >= X && Px < X + LeftGlowW) {
         sharky_i32 DxL = Px - X;
         sharky_u32 Lf = (sharky_u32)(((LeftGlowW - DxL) * 255) / LeftGlowW);
-        sharky_u32 WashA = (sharky_u32)((Lf * Lf * SpecV * 68ULL) / (255ULL * 255ULL * 255ULL));
+        sharky_u32 WashA = (sharky_u32)((Lf * Lf * SpecV * 32ULL) / (255ULL * 255ULL * 255ULL));
         if (WashA > 0u) {
-          GlassHex = SharkyMixHex (GlassHex, 0x90DCFFu, WashA);
+          GlassHex = SharkyMixHex (GlassHex, 0xF0F2F5u, WashA);
         }
       }
 
       /* Subtle top-edge inner glass rim sheen (first 2px inside top) */
       if (RelY >= 1 && RelY <= 3 && D < -Border256) {
-        GlassHex = SharkyMixHex (GlassHex, 0xD4ECFFu, IsSelected ? 42u : 22u);
+        GlassHex = SharkyMixHex (GlassHex, 0xFFFFFFu, IsSelected ? 36u : 20u);
       }
 
       sharky_i32 InnerCov = (Border256 > 0) ? SharkyClampCov255 (D + Border256) : OuterCov;
@@ -961,13 +970,13 @@ SharkyDrawFrostedCard (
         Col = SharkyBlendRgb (Fb->Format, Col, GlassHex, (sharky_u32)InnerCov);
       }
 
-      /* 3. Crisp SDF glass border + bright left-edge specular core on selected card */
+      /* 3. Crisp SDF glass border + refined pure-white left-edge specular accent on selected card */
       sharky_i32 BdCov = OuterCov - InnerCov;
       if (BdCov > 0 && Border256 > 0) {
         sharky_u32 BdCol = BorderHex;
         sharky_u32 BdA   = BorderAlpha255;
         if (IsSelected && SpecV > 0u && Px <= X + 10) {
-          BdCol = SharkyMixHex (BorderHex, 0xFFFFFFu, (SpecV * 220u) / 255u);
+          BdCol = SharkyMixHex (BorderHex, 0xFFFFFFu, (SpecV * 200u) / 255u);
           BdA   = 255u;
         } else if (!IsSelected && RelY < H / 4) {
           /* Slightly brighter upper glass rim on unselected card */
@@ -977,14 +986,14 @@ SharkyDrawFrostedCard (
         Col = SharkyBlendRgb (Fb->Format, Col, BdCol, EffA);
       }
 
-      /* Extra tight white-cyan specular core right along left edge of selected card */
-      if (IsSelected && SpecV > 16u && Px >= X - 2 && Px <= X + 6) {
+      /* Refined tight pure-white specular accent right along left edge of selected card */
+      if (IsSelected && SpecV > 16u && Px >= X - 1 && Px <= X + 5) {
         sharky_i32 Dx = Px - (X + 1);
         if (Dx < 0) { Dx = -Dx; }
-        if (Dx <= 4) {
-          sharky_u32 CoreA = (sharky_u32)(((5 - Dx) * (sharky_i32)SpecV * 185) / (5 * 255));
+        if (Dx <= 3) {
+          sharky_u32 CoreA = (sharky_u32)(((4 - Dx) * (sharky_i32)SpecV * 104) / (4 * 255));
           if (CoreA > 255u) { CoreA = 255u; }
-          Col = SharkyBlendRgb (Fb->Format, Col, 0xE6F8FFu, CoreA);
+          Col = SharkyBlendRgb (Fb->Format, Col, 0xFFFFFFu, CoreA);
         }
       }
 
@@ -1335,12 +1344,12 @@ SharkyDrawSparkle4 (const SHARKY_FB *Fb, sharky_i32 Cx, sharky_i32 Cy, sharky_i3
           Row[Px] = SharkyBlendRgb (Fb->Format, Row[Px], ColorHex, (sharky_u32)Cov);
         }
       }
-      /* Soft radial glow around sparkle center */
+      /* Soft radial neutral silver glow around sparkle center */
       sharky_u64 D2 = (sharky_u64)(Ax * Ax + Ay * Ay);
       sharky_u64 R2 = (sharky_u64)(Rad * Rad);
       if (D2 < R2) {
-        sharky_u32 Ga = (sharky_u32)(((R2 - D2) * 78ULL) / R2);
-        Row[Px] = SharkyBlendRgb (Fb->Format, Row[Px], 0x9AD4FFu, Ga);
+        sharky_u32 Ga = (sharky_u32)(((R2 - D2) * 72ULL) / R2);
+        Row[Px] = SharkyBlendRgb (Fb->Format, Row[Px], 0xE6E8ECu, Ga);
       }
     }
   }
@@ -1468,13 +1477,13 @@ SharkyDrawRadioIndicator (
       if (IsSelected) {
         sharky_i32 Cov = SharkyClampCov255 (Len - R256);
         if (Cov > 0) {
-          sharky_u32 Col = SharkyBlendRgb (Fb->Format, Row[Px], 0xCAE4FFu, (sharky_u32)Cov);
+          sharky_u32 Col = SharkyBlendRgb (Fb->Format, Row[Px], 0xF4F5F7u, (sharky_u32)Cov);
           sharky_i64 D1 = SharkySegmentSdf256 (Px256, Py256, Ax, Ay, Bx, By) - ChkHalf;
           sharky_i64 D2 = SharkySegmentSdf256 (Px256, Py256, Bx, By, Ex, Ey) - ChkHalf;
           sharky_i64 Dchk = (D1 < D2) ? D1 : D2;
           sharky_i32 ChkCov = SharkyClampCov255 (Dchk);
           if (ChkCov > 0) {
-            Col = SharkyBlendRgb (Fb->Format, Col, 0x16396Du, (sharky_u32)ChkCov);
+            Col = SharkyBlendRgb (Fb->Format, Col, 0x222428u, (sharky_u32)ChkCov);
           }
           Row[Px] = Col;
         }
@@ -1483,8 +1492,8 @@ SharkyDrawRadioIndicator (
         if (RingD < 0) { RingD = -RingD; }
         sharky_i32 Cov = SharkyClampCov255 (RingD - Sw256 / 2);
         if (Cov > 0) {
-          sharky_u32 A = ((sharky_u32)Cov * 165u + 127u) / 255u;
-          Row[Px] = SharkyBlendRgb (Fb->Format, Row[Px], 0x7A90B6u, A);
+          sharky_u32 A = ((sharky_u32)Cov * 168u + 127u) / 255u;
+          Row[Px] = SharkyBlendRgb (Fb->Format, Row[Px], 0x8C9098u, A);
         }
       }
     }
@@ -1505,7 +1514,7 @@ SharkyDrawTopBarIcons (
   sharky_i64 R256  = ((sharky_i64)Size << 7);
   sharky_i64 Sw256 = (R256 * 15) / 100;
   if (Sw256 < 280) { Sw256 = 280; }
-  const sharky_u32 ColHex = 0xC6D6EEu;
+  const sharky_u32 ColHex = 0xD8DCE2u;
 
   /* 1. Scan / Frame 4-corner bracket icon */
   {
@@ -1619,10 +1628,10 @@ SharkyDrawVectorIcon (
     sharky_i32 SqX = Cx - SqW / 2;
     sharky_i32 SqY = Cy - SqW / 2;
     sharky_i32 SqRad = (SqW * 256 * 29) / 100;
-    sharky_u32 TopBg = IsSelected ? 0x3C4D6Bu : 0x293750u;
-    sharky_u32 BotBg = IsSelected ? 0x1A2438u : 0x131B2Cu;
-    sharky_u32 RimCol = IsSelected ? 0xB8D4F8u : 0x7A94B8u;
-    sharky_u32 LogoCol = IsSelected ? 0xFFFFFFu : 0xE2EEFCu;
+    sharky_u32 TopBg = IsSelected ? 0x36383Eu : 0x2A2C30u;
+    sharky_u32 BotBg = IsSelected ? 0x18191Cu : 0x141518u;
+    sharky_u32 RimCol = IsSelected ? 0xB8BCC4u : 0x82868Eu;
+    sharky_u32 LogoCol = IsSelected ? 0xFFFFFFu : 0xECEEF2u;
 
     sharky_i32 X0 = SqX - 2, Y0 = SqY - 2, X1 = SqX + SqW + 2, Y1 = SqY + SqW + 2;
     if (X0 < 0) { X0 = 0; }
@@ -1733,12 +1742,12 @@ SharkyDrawVectorIcon (
     return;
   }
 
-  /* Minimalist SDF stroke icons (Utility capsule: ice-white/silver matching mockup; Linux: emerald) */
+  /* Minimalist SDF stroke icons (Utility capsule: pure silver-white matching monochrome theme; Linux: emerald) */
   sharky_u32 MainCol;
   if (Icon == SharkyIconLinux || Icon == SharkyIconGeneric) {
-    MainCol = IsSelected ? AccentHex : SharkyMixHex (0x8EA4C4u, AccentHex, 140u);
+    MainCol = IsSelected ? AccentHex : SharkyMixHex (0x9498A0u, AccentHex, 140u);
   } else {
-    MainCol = IsSelected ? 0xFFFFFFu : 0xC8D8F0u;
+    MainCol = IsSelected ? 0xFFFFFFu : 0xD8DCE2u;
   }
 
   sharky_i32 Half = Size / 2 + 4;
@@ -1879,15 +1888,15 @@ SharkyDrawBrandAvatar (
       if (Dist > HaloW256 + 256) { continue; }
       sharky_u32 Col = Row[Px];
       if (Dist > 0 && HaloW256 > 0) {
-        sharky_i64 HaloCov = ((HaloW256 - Dist) * 64) / HaloW256;
+        sharky_i64 HaloCov = ((HaloW256 - Dist) * 56) / HaloW256;
         if (HaloCov > 0) {
-          if (HaloCov > 64) { HaloCov = 64; }
-          Col = SharkyBlendRgb (Fb->Format, Col, 0x8CB8E8u, (sharky_u32)HaloCov);
+          if (HaloCov > 56) { HaloCov = 56; }
+          Col = SharkyBlendRgb (Fb->Format, Col, 0xC8CCD4u, (sharky_u32)HaloCov);
         }
       }
       sharky_i32 OuterCov = SharkyClampCov255 (Dist);
       if (OuterCov > 0) {
-        Col = SharkyBlendRgb (Fb->Format, Col, 0xBED2ECu, (sharky_u32)OuterCov);
+        Col = SharkyBlendRgb (Fb->Format, Col, 0xDCDEE4u, (sharky_u32)OuterCov);
         sharky_i32 InnerCov = SharkyClampCov255 (Dist + RimW256);
         if (InnerCov > 0 && Px >= X && Px < X + Diam && Py >= Y && Py < Y + Diam) {
           sharky_i64 Sx256 = (((sharky_i64)(Px - X) * (sharky_i64)(SrcSz - 1u)) << 8) / (sharky_i64)(Diam - 1);
@@ -1931,7 +1940,7 @@ SharkyDrawCountdownRing (
   if (ProgressPermille > 1000u) { ProgressPermille = 1000u; }
 
   sharky_i32 Rad = Diam / 2;
-  sharky_i32 Pad = 6;
+  sharky_i32 Pad = (Diam >= 40) ? 5 : 3;
   sharky_i32 X0 = Cx - Rad - Pad, Y0 = Cy - Rad - Pad;
   sharky_i32 X1 = Cx + Rad + Pad, Y1 = Cy + Rad + Pad;
   if (X0 < 0) { X0 = 0; }
@@ -1965,7 +1974,7 @@ SharkyDrawCountdownRing (
       /* Subtle dark frosted circular disc behind digit */
       sharky_i32 DiscCov = SharkyClampCov255 (Len - (R256 + HalfT));
       if (DiscCov > 0) {
-        Col = SharkyBlendRgb (Fb->Format, Col, 0x0A152Bu, ((sharky_u32)DiscCov * 145u) / 255u);
+        Col = SharkyBlendRgb (Fb->Format, Col, 0x1C1E22u, ((sharky_u32)DiscCov * 155u) / 255u);
       }
 
       /* Recessed circular background track */
@@ -1973,10 +1982,10 @@ SharkyDrawCountdownRing (
       if (RingD < 0) { RingD = -RingD; }
       sharky_i32 TrackCov = SharkyClampCov255 (RingD - HalfT);
       if (TrackCov > 0) {
-        Col = SharkyBlendRgb (Fb->Format, Col, 0x3D5986u, ((sharky_u32)TrackCov * 155u) / 255u);
+        Col = SharkyBlendRgb (Fb->Format, Col, 0x585B62u, ((sharky_u32)TrackCov * 170u) / 255u);
       }
 
-      /* Active luminous cyan progress arc (clockwise from 12 o'clock) */
+      /* Active crisp silver-white progress arc (clockwise from 12 o'clock) */
       if (ProgressPermille > 0u) {
         sharky_i64 ArcD = 1000000;
         if (ProgressPermille >= 998u) {
@@ -1994,14 +2003,14 @@ SharkyDrawCountdownRing (
           if (C0 < ArcD) { ArcD = C0; }
           if (C1 < ArcD) { ArcD = C1; }
         }
-        /* Subtle cyan bloom around active arc */
-        if (ArcD > 0 && ArcD < 768) {
-          sharky_u32 Ga = (sharky_u32)(((768 - ArcD) * 76) / 768);
-          Col = SharkyBlendRgb (Fb->Format, Col, 0x52C0FFu, Ga);
+        /* Subtle neutral white bloom around active arc */
+        if (ArcD > 0 && ArcD < 640) {
+          sharky_u32 Ga = (sharky_u32)(((640 - ArcD) * 56) / 640);
+          Col = SharkyBlendRgb (Fb->Format, Col, 0xDCE0E6u, Ga);
         }
         sharky_i32 ArcCov = SharkyClampCov255 (ArcD);
         if (ArcCov > 0) {
-          Col = SharkyBlendRgb (Fb->Format, Col, 0x76D2FFu, (sharky_u32)ArcCov);
+          Col = SharkyBlendRgb (Fb->Format, Col, 0xF4F6F9u, (sharky_u32)ArcCov);
         }
       }
       Row[Px] = Col;
@@ -2010,7 +2019,7 @@ SharkyDrawCountdownRing (
 
   if (DigitText != NULL && DigitText[0] != '\0') {
     SharkyDrawUtf8Text (Fb, &gSharkyFontSm, DigitText, Cx - Rad, Cy, Diam, 1u,
-                        (ScaleNum * 96u) / 100u, ScaleDen, 0xF5FAFFu);
+                        (ScaleNum * 96u) / 100u, ScaleDen, 0xFFFFFFu);
   }
 }
 
@@ -2038,13 +2047,13 @@ SharkyDrawKeycap (
   sharky_i32 Rad256 = SharkyScaleI32 (10 * 256, ScaleNum, ScaleDen);
   sharky_i32 Bd256  = SharkyScaleI32 (384, ScaleNum, ScaleDen);
   if (Bd256 < 256) { Bd256 = 256; }
-  SharkyDrawGlassPill (Fb, X, Y, Sz, Sz, Rad256, Bd256, 0x0B1528u, 140u, 0x7E98C2u, 128u);
+  SharkyDrawGlassPill (Fb, X, Y, Sz, Sz, Rad256, Bd256, 0x222428u, 155u, 0x787C84u, 138u);
 
   sharky_i32 Cx = X + Sz / 2;
   sharky_i32 Cy = Y + Sz / 2;
   if (Kind == SharkyKeyChar) {
     char Str[2] = { Ch, '\0' };
-    SharkyDrawUtf8Text (Fb, &gSharkyFontSm, Str, X, Cy, Sz, 1u, (ScaleNum * 84u) / 100u, ScaleDen, 0xD0E0F8u);
+    SharkyDrawUtf8Text (Fb, &gSharkyFontSm, Str, X, Cy, Sz, 1u, (ScaleNum * 84u) / 100u, ScaleDen, 0xE4E6ECu);
     return;
   }
 
@@ -2095,7 +2104,7 @@ SharkyDrawKeycap (
       }
       sharky_i32 Cov = SharkyClampCov255 (D);
       if (Cov > 0) {
-        Row[Px] = SharkyBlendRgb (Fb->Format, Row[Px], 0xD0E0F8u, (sharky_u32)Cov);
+        Row[Px] = SharkyBlendRgb (Fb->Format, Row[Px], 0xE4E6ECu, (sharky_u32)Cov);
       }
     }
   }
@@ -2260,7 +2269,7 @@ SharkyComputeLayoutRich (
   sharky_u32 RefUtilH    = (UtilityCount > 0u) ? 120u : 0u;
 
   /* Fit cleanly within 90% of screen width and height */
-  sharky_u32 RefTotalH = 192u /* top bar */ + 150u /* title+hw */ + 112u + RefPrimaryH + 86u + 96u /* status */ + 72u + RefUtilH + 170u /* footer */;
+  sharky_u32 RefTotalH = 192u /* top bar */ + 150u /* title+hw */ + 112u + RefPrimaryH + 80u + 104u /* status pill */ + 68u + RefUtilH + 170u /* footer */;
   if (Width > 0u) {
     sharky_u64 MaxScaleH = ((sharky_u64)Width * 88u * ScaleDen) / (100u * (sharky_u64)RefCardW);
     if (MaxScaleH < (sharky_u64)ScaleNum) { ScaleNum = (sharky_u32)MaxScaleH; }
@@ -2295,9 +2304,9 @@ SharkyComputeLayoutRich (
   sharky_i32 CardH     = SharkyScaleI32 ((sharky_i32)RefCardH, ScaleNum, ScaleDen);
   sharky_i32 CardGap   = SharkyScaleI32 ((sharky_i32)RefGap,   ScaleNum, ScaleDen);
   sharky_i32 PrimaryH  = (PrimaryCount > 0u) ? ((sharky_i32)PrimaryCount * CardH + (sharky_i32)(PrimaryCount - 1u) * CardGap) : 0;
-  sharky_i32 StatusGap = SharkyScaleI32 (88, ScaleNum, ScaleDen);
-  sharky_i32 StatusH   = SharkyScaleI32 (96, ScaleNum, ScaleDen);
-  sharky_i32 UtilGap   = (UtilityCount > 0u) ? SharkyScaleI32 (72, ScaleNum, ScaleDen) : 0;
+  sharky_i32 StatusGap = SharkyScaleI32 (80, ScaleNum, ScaleDen);
+  sharky_i32 StatusH   = SharkyScaleI32 (104, ScaleNum, ScaleDen);
+  sharky_i32 UtilGap   = (UtilityCount > 0u) ? SharkyScaleI32 (68, ScaleNum, ScaleDen) : 0;
   sharky_i32 UtilH     = (UtilityCount > 0u) ? SharkyScaleI32 ((sharky_i32)RefUtilH, ScaleNum, ScaleDen) : 0;
 
   sharky_i32 FooterMargin = SharkyScaleI32 (116, ScaleNum, ScaleDen);
@@ -2424,20 +2433,20 @@ SharkyDrawPrimaryCard (
   const SHARKY_MENU_ENTRY_DESC *E = &L->Spec.Items[Index];
   sharky_u32 AccentHex = (E->AccentHex != 0u) ? E->AccentHex : SharkyDefaultAccentForIcon (E->Icon);
 
-  /* 1. Draw true frosted-glass rounded card with outer cyan glow & left specular strip when selected */
+  /* 1. Draw true frosted-glass rounded card with crisp silver-white border & subtle halo when selected */
   if (IsSelected) {
     SharkyDrawFrostedCard (
       Fb, R->X, R->Y, R->W, R->H,
       L->CardRadius256, L->BorderSelWidth256, L->GlowPadPx, 1u,
-      0x285698u, 0x132B56u, 134u, 156u,
-      SHARKY_COL_CARD_SEL_BD, 245u
+      0x4E5056u, 0x3A3C42u, 148u, 164u,
+      SHARKY_COL_CARD_SEL_BD, 248u
       );
   } else {
     SharkyDrawFrostedCard (
       Fb, R->X, R->Y, R->W, R->H,
       L->CardRadius256, L->BorderWidth256, L->GlowPadPx, 0u,
-      0x142342u, 0x0C162Eu, 142u, 164u,
-      SHARKY_COL_CARD_UNS_BD, 128u
+      0x303236u, 0x24262Au, 152u, 168u,
+      SHARKY_COL_CARD_UNS_BD, 132u
       );
   }
 
@@ -2488,14 +2497,14 @@ SharkyDrawPrimaryCard (
     sharky_i32 DefY = NameY - DefH / 2;
     SharkyDrawGlassPill (
       Fb, DefX, DefY, DefW, DefH, DefH << 7, L->BorderWidth256,
-      IsSelected ? 0x5276AAu : 0x354B74u, IsSelected ? 128u : 108u,
-      IsSelected ? 0x98C6F8u : 0x708BB8u, IsSelected ? 125u : 95u
+      IsSelected ? 0x6E7178u : 0x484B52u, IsSelected ? 148u : 124u,
+      IsSelected ? 0xB8BCC4u : 0x82868Eu, IsSelected ? 140u : 105u
       );
     sharky_i32 StarCx = DefX + SharkyScaleI32 (22, L->ScaleNum, L->ScaleDen) + StarR;
-    SharkyDrawMiniStar (Fb, StarCx, NameY, StarR, IsSelected ? 0xBCE0FFu : 0x96B4DCu);
+    SharkyDrawMiniStar (Fb, StarCx, NameY, StarR, IsSelected ? 0xF2F4F7u : 0xD0D4DCu);
     sharky_i32 DefTxtX = StarCx + StarR + SharkyScaleI32 (10, L->ScaleNum, L->ScaleDen);
     (void)SharkyDrawUtf8Text (Fb, &gSharkyFontSm, DefText, DefTxtX, NameY, DefTxW + 12, 0u,
-                              DefNum, L->ScaleDen, IsSelected ? 0xE2F0FFu : 0xC0D2ECu);
+                              DefNum, L->ScaleDen, IsSelected ? 0xFFFFFFu : 0xDCE0E6u);
   }
 
   if (E->Subtitle[0] != '\0') {
@@ -2516,12 +2525,12 @@ SharkyDrawUtilityCapsule (
     return;
   }
   const SHARKY_RECT *C = &L->UtilCapsuleRect;
-  /* Outer translucent frosted glass pill */
+  /* Outer translucent frosted charcoal glass pill */
   SharkyDrawFrostedCard (
     Fb, C->X, C->Y, C->W, C->H,
     C->H << 7, L->BorderWidth256, 4, 0u,
-    0x132240u, 0x0A152Bu, 145u, 166u,
-    0x6884B4u, 125u
+    0x2E3034u, 0x222428u, 144u, 162u,
+    0x848890u, 142u
     );
 
   sharky_i32 Inset = SharkyScaleI32 (8, L->ScaleNum, L->ScaleDen);
@@ -2541,7 +2550,7 @@ SharkyDrawUtilityCapsule (
 
     /* Vertical glass separator before segments 1..N-1 */
     if (UIdx > 0u) {
-      SharkyFillRectAlpha (Fb, R->X - SepW / 2, SepY, SepW, SepH, 0x90ACDCu, 78u);
+      SharkyFillRectAlpha (Fb, R->X - SepW / 2, SepY, SepW, SepH, 0x9A9EA6u, 76u);
     }
 
     /* Active segment highlight inside the capsule */
@@ -2552,7 +2561,7 @@ SharkyDrawUtilityCapsule (
       sharky_i32 Hh = R->H - 2 * Inset;
       SharkyDrawGlassPill (
         Fb, Hx, Hy, Hw, Hh, Hh << 7, L->BorderSelWidth256,
-        0x2B5EA4u, 152u, 0x82D4FFu, 235u
+        0x565960u, 158u, 0xECEEF2u, 238u
         );
     }
 
@@ -2569,18 +2578,19 @@ SharkyDrawUtilityCapsule (
     sharky_i32 MidY   = R->Y + R->H / 2;
     SharkyDrawVectorIcon (Fb, E->Icon, StartX + IconSz / 2, MidY, IconSz, AccentHex, IsSel);
     (void)SharkyDrawUtf8Text (Fb, &gSharkyFontSm, E->Label, StartX + IconSz + Gap, MidY, TextW + 12, 0u,
-                              TxtNum, L->ScaleDen, IsSel ? 0xFFFFFFu : 0xDBE7FAu);
+                              TxtNum, L->ScaleDen, IsSel ? 0xFFFFFFu : 0xE2E5EAu);
     UIdx++;
   }
 }
 
-/* Render circular countdown ring + split inline status strip inside L->StatusBounds.
+/* Render frosted-glass countdown pill capsule housing circular ring + split inline status strip
+ * strictly inside L->StatusBounds (guaranteeing 100% bit-for-bit dirty-rect parity!).
  * When ProgressPermille > 0:
  *   - If StatusText starts with a number (e.g. "5 秒后自动启动 Windows 11 | 按任意键取消"),
- *     renders [Ring(digit)] + bright left text + subtle vertical rule + muted right text.
+ *     renders frosted glass pill [Ring(digit) + bright left text | muted right text].
  *   - If StatusText is NULL (legacy callers), renders the sleek circular countdown ring alone.
  * When ProgressPermille == 0:
- *   - Renders centered status/toast text (splitting at '|' if present for clean hierarchy). */
+ *   - Renders centered status/toast text inside a matching frosted glass pill. */
 static inline void
 SharkyDrawStatusStripEx (
   const SHARKY_FB          *Fb,
@@ -2592,13 +2602,18 @@ SharkyDrawStatusStripEx (
 {
   if (Fb == NULL || Fb->Pixels == NULL || L == NULL) { return; }
   const SHARKY_RECT *S = &L->StatusBounds;
-  /* Always restore sharp starry-night wallpaper pixels underneath for bit-for-bit dirty parity! */
+  /* Always restore sharp wallpaper pixels underneath for bit-for-bit dirty parity! */
   SharkyFillBgRect (Fb, S->X, S->Y, S->W, S->H);
 
   sharky_i32 Cy = S->Y + S->H / 2;
-  sharky_i32 RingDiam = SharkyScaleI32 (66, L->ScaleNum, L->ScaleDen);
-  if (RingDiam > S->H - 8) { RingDiam = S->H - 8; }
-  if (RingDiam < 20) { RingDiam = 20; }
+  /* Strictly inset frosted pill by 4px (>= unselected FrostedCard Pad=3) so zero pixels escape StatusBounds */
+  sharky_i32 PillPadV = 4;
+  sharky_i32 PillH    = S->H - 2 * PillPadV;
+  sharky_i32 PillY    = Cy - PillH / 2;
+  sharky_i32 RingDiam = SharkyScaleI32 (60, L->ScaleNum, L->ScaleDen);
+  if (RingDiam > PillH - 16) { RingDiam = PillH - 16; }
+  if (RingDiam > S->H - 14)  { RingDiam = S->H - 14; }
+  if (RingDiam < 18)         { RingDiam = 18; }
 
   /* Case 1: Active countdown (ProgressPermille > 0) with circular progress ring */
   if (ProgressPermille > 0u) {
@@ -2647,9 +2662,9 @@ SharkyDrawStatusStripEx (
       SharkyCopyUtf8 (LeftPart, sizeof (LeftPart), Rest);
     }
 
-    sharky_u32 TxtNum = (L->ScaleNum * 96u) / 100u;
-    sharky_i32 RingGap = SharkyScaleI32 (24, L->ScaleNum, L->ScaleDen);
-    sharky_i32 SepPad  = SharkyScaleI32 (28, L->ScaleNum, L->ScaleDen);
+    sharky_u32 TxtNum  = (L->ScaleNum * 96u) / 100u;
+    sharky_i32 RingGap = SharkyScaleI32 (22, L->ScaleNum, L->ScaleDen);
+    sharky_i32 SepPad  = SharkyScaleI32 (26, L->ScaleNum, L->ScaleDen);
     sharky_i32 SepW    = SharkyScaleI32 (2,  L->ScaleNum, L->ScaleDen);
     if (SepW < 1) { SepW = 1; }
     sharky_i32 SepH    = SharkyScaleI32 (28, L->ScaleNum, L->ScaleDen);
@@ -2658,27 +2673,60 @@ SharkyDrawStatusStripEx (
     sharky_i32 RightW = (RightPart[0] != '\0') ? SharkyMeasureUtf8ScaledPx (&gSharkyFontSm, RightPart, TxtNum, L->ScaleDen) : 0;
     sharky_i32 TotalW = RingDiam + RingGap + LeftW + ((RightW > 0) ? (SepPad * 2 + SepW + RightW) : 0);
 
-    sharky_i32 CurX = S->X + (S->W - TotalW) / 2;
-    if (CurX < S->X) { CurX = S->X; }
+    sharky_i32 PadL = SharkyScaleI32 (26, L->ScaleNum, L->ScaleDen);
+    sharky_i32 PadR = SharkyScaleI32 (40, L->ScaleNum, L->ScaleDen);
+    sharky_i32 PillW = TotalW + PadL + PadR;
+    if (PillW > S->W - 8) { PillW = S->W - 8; }
+    sharky_i32 PillX = S->X + (S->W - PillW) / 2;
+    if (PillH >= 18 && PillW > 24) {
+      SharkyDrawFrostedCard (
+        Fb, PillX, PillY, PillW, PillH,
+        PillH << 7, L->BorderWidth256, 3, 0u,
+        0x2A2C30u, 0x1E2024u, 158u, 174u,
+        0x868A92u, 146u
+        );
+    }
+
+    sharky_i32 CurX = PillX + PadL;
+    if (CurX + TotalW > PillX + PillW - 6) {
+      CurX = S->X + (S->W - TotalW) / 2;
+      if (CurX < PillX + 6) { CurX = PillX + 6; }
+    }
     SharkyDrawCountdownRing (Fb, CurX + RingDiam / 2, Cy, RingDiam, ProgressPermille, DigitBuf, L->ScaleNum, L->ScaleDen);
     CurX += RingDiam + RingGap;
 
+    sharky_i32 RightLim = PillX + PillW - 10;
+    if (RightLim > S->X + S->W) { RightLim = S->X + S->W; }
     sharky_u32 PrimaryCol = (StatusColorHex != 0u) ? StatusColorHex : SHARKY_COL_STATUS_TX;
-    CurX += SharkyDrawUtf8Text (Fb, &gSharkyFontSm, LeftPart, CurX, Cy, S->X + S->W - CurX, 0u, TxtNum, L->ScaleDen, PrimaryCol);
-    if (RightPart[0] != '\0') {
+    CurX += SharkyDrawUtf8Text (Fb, &gSharkyFontSm, LeftPart, CurX, Cy, RightLim - CurX, 0u, TxtNum, L->ScaleDen, PrimaryCol);
+    if (RightPart[0] != '\0' && CurX + SepPad + SepW < RightLim) {
       CurX += SepPad;
-      SharkyFillRectAlpha (Fb, CurX, Cy - SepH / 2, SepW, SepH, 0xFFFFFFu, 76u);
+      SharkyFillRectAlpha (Fb, CurX, Cy - SepH / 2, SepW, SepH, 0xFFFFFFu, 72u);
       CurX += SepW + SepPad;
-      (void)SharkyDrawUtf8Text (Fb, &gSharkyFontSm, RightPart, CurX, Cy, S->X + S->W - CurX, 0u, TxtNum, L->ScaleDen, SHARKY_COL_STATUS_MUTED);
+      (void)SharkyDrawUtf8Text (Fb, &gSharkyFontSm, RightPart, CurX, Cy, RightLim - CurX, 0u, TxtNum, L->ScaleDen, SHARKY_COL_STATUS_MUTED);
     }
     return;
   }
 
-  /* Case 2: Countdown paused or toast notification */
+  /* Case 2: Countdown paused or toast notification inside matching frosted pill */
   if (StatusText != NULL && StatusText[0] != '\0') {
+    sharky_u32 TxtNum = (L->ScaleNum * 96u) / 100u;
+    sharky_i32 TxtW   = SharkyMeasureUtf8ScaledPx (&gSharkyFontSm, StatusText, TxtNum, L->ScaleDen);
+    sharky_i32 PadX   = SharkyScaleI32 (44, L->ScaleNum, L->ScaleDen);
+    sharky_i32 PillW  = TxtW + 2 * PadX;
+    if (PillW > S->W - 8) { PillW = S->W - 8; }
+    sharky_i32 PillX  = S->X + (S->W - PillW) / 2;
+    if (PillH >= 18 && PillW > 24) {
+      SharkyDrawFrostedCard (
+        Fb, PillX, PillY, PillW, PillH,
+        PillH << 7, L->BorderWidth256, 3, 0u,
+        0x2A2C30u, 0x1E2024u, 158u, 174u,
+        0x868A92u, 146u
+        );
+    }
     sharky_u32 Col = (StatusColorHex != 0u) ? StatusColorHex : SHARKY_COL_STATUS_TX;
-    (void)SharkyDrawUtf8Text (Fb, &gSharkyFontSm, StatusText, S->X, Cy, S->W, 1u,
-                              (L->ScaleNum * 96u) / 100u, L->ScaleDen, Col);
+    (void)SharkyDrawUtf8Text (Fb, &gSharkyFontSm, StatusText, PillX + 8, Cy, PillW - 16, 1u,
+                              TxtNum, L->ScaleDen, Col);
   }
 }
 
@@ -2826,7 +2874,7 @@ SharkyMenuRenderRich (
       sharky_i32 BrandX = L->AvatarRect.X + L->AvatarRect.W + SharkyScaleI32 (26, L->ScaleNum, L->ScaleDen);
       (void)SharkyDrawUtf8Text (Fb, &gSharkyFontLg, L->Spec.BrandName, BrandX, TopCy,
                                 SharkyScaleI32 (640, L->ScaleNum, L->ScaleDen), 0u,
-                                (L->ScaleNum * 54u) / 100u, L->ScaleDen, 0xF4F8FFu);
+                                (L->ScaleNum * 54u) / 100u, L->ScaleDen, 0xF5F6F8u);
     }
 
     sharky_i32 RightEdge = L->TopBarRect.X + L->TopBarRect.W;
@@ -2846,11 +2894,11 @@ SharkyMenuRenderRich (
       sharky_i32 ClkW   = SharkyMeasureUtf8ScaledPx (&gSharkyFontLg, L->Spec.ClockText, ClkNum, L->ScaleDen);
       sharky_i32 ClkX   = DivX - SharkyScaleI32 (42, L->ScaleNum, L->ScaleDen) - ClkW;
       (void)SharkyDrawUtf8Text (Fb, &gSharkyFontLg, L->Spec.ClockText, ClkX, TopCy, ClkW + 16, 0u,
-                                ClkNum, L->ScaleDen, 0xF2F7FFu);
+                                ClkNum, L->ScaleDen, 0xF2F4F7u);
     }
   }
 
-  /* 3. Center Title ("选择启动系统") flanked by 4-point sparkles + fading glow lines */
+  /* 3. Center Title ("选择启动系统") flanked by 4-point sparkles + fading silver lines */
   {
     sharky_i32 TitleCy = L->TitleRect.Y + L->TitleRect.H / 2;
     sharky_i32 TitleW  = SharkyDrawUtf8Text (Fb, &gSharkyFontLg, L->Spec.Title, L->TitleRect.X,
@@ -2868,10 +2916,10 @@ SharkyMenuRenderRich (
     sharky_i32 SpL = TitleLeft  - SpGap;
     sharky_i32 SpR = TitleRight + SpGap;
     if (SpL - SpRad - LnGap - LnLen > 24 && SpR + SpRad + LnGap + LnLen < (sharky_i32)Fb->Width - 24) {
-      SharkyDrawSparkle4 (Fb, SpL, TitleCy, SpRad, 0xD6EEFFu);
-      SharkyDrawSparkle4 (Fb, SpR, TitleCy, SpRad, 0xD6EEFFu);
-      SharkyDrawTaperedLine (Fb, SpL - SpRad - LnGap - LnLen, TitleCy - LnThk / 2, LnLen, LnThk, 0u, 0x9AC8FAu, 150u);
-      SharkyDrawTaperedLine (Fb, SpR + SpRad + LnGap,         TitleCy - LnThk / 2, LnLen, LnThk, 1u, 0x9AC8FAu, 150u);
+      SharkyDrawSparkle4 (Fb, SpL, TitleCy, SpRad, 0xEAECEFu);
+      SharkyDrawSparkle4 (Fb, SpR, TitleCy, SpRad, 0xEAECEFu);
+      SharkyDrawTaperedLine (Fb, SpL - SpRad - LnGap - LnLen, TitleCy - LnThk / 2, LnLen, LnThk, 0u, 0xB4B8C0u, 145u);
+      SharkyDrawTaperedLine (Fb, SpR + SpRad + LnGap,         TitleCy - LnThk / 2, LnLen, LnThk, 1u, 0xB4B8C0u, 145u);
     }
   }
 

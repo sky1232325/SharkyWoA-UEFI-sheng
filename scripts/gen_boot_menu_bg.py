@@ -7,9 +7,9 @@ C header (Include/SharkyBootMenuBg.h).
 Supports both:
   - Landscape wallpapers (classic aspect-cover crop + depth polish)
   - Portrait monochrome / manga character illustrations (automatic right-anchored
-    full-figure editorial nocturne composition on a deep starry-midnight canvas
-    so the full character stays unobstructed while bright frosted-glass UI text
-    retains high contrast across the screen).
+    full-figure studio monochrome composition on a matte obsidian-charcoal
+    gradient canvas so the full character stays unobstructed and frosted-glass
+    UI cards blur her monochrome silhouette cleanly along their right edge).
 
 Source image: Resources/brand_bg.jpg
 """
@@ -19,7 +19,7 @@ import argparse
 from collections import deque
 import math
 from pathlib import Path
-from PIL import Image, ImageChops, ImageDraw, ImageEnhance, ImageFilter
+from PIL import Image, ImageChops, ImageEnhance, ImageFilter
 
 # Standard 4x4 Bayer ordered-dither threshold matrix normalized to [-0.5, +0.5)
 BAYER_4X4 = (
@@ -131,88 +131,46 @@ def build_manga_fg_alpha(gray: Image.Image, thresh: int = 232) -> Image.Image:
 
 
 def compose_portrait_manga_nocturne(im: Image.Image, out_w: int, out_h: int) -> Image.Image:
-    """Compose a full-height portrait manga illustration into a 3:2 starry-midnight canvas."""
+    """Compose a full-height monochrome manga illustration on a matte obsidian-charcoal studio canvas."""
     # Render at 2x working resolution then Lanczos downsample for razor-sharp ink lines
     cw, ch = out_w * 2, out_h * 2
     canvas = Image.new("RGB", (cw, ch))
     cpx = canvas.load()
 
-    # 1. Deep midnight-obsidian gradient with subtle indigo-violet nebula depth on the left
-    #    and a cool moonlit halo centered behind the right-side character.
-    aura_cx = cw * 0.80
-    aura_cy = ch * 0.42
-    aura_rx = cw * 0.33
-    aura_ry = ch * 0.54
-    left_cx = cw * 0.18
-    left_cy = ch * 0.62
-    mist_cx = cw * 0.32
-    mist_cy = ch * 0.28
+    # 1. Pure neutral matte obsidian-charcoal studio gradient (zero blue cast, zero stars):
+    #    Soft key-light lift at top-left (#404145) falling smoothly to deep charcoal
+    #    at center-top (#242527), bottom-left (#1F2022), and bottom-center (#1A1B1E).
+    spot_cx = cw * 0.08
+    spot_cy = ch * 0.07
+    spot_rx = cw * 0.44
+    spot_ry = ch * 0.62
 
     for y in range(ch):
         ty = y / max(1, ch - 1)
-        base_r = 7.0 + 11.0 * math.sin(ty * math.pi * 0.85) + 4.0 * (1.0 - abs(ty - 0.62) * 1.6)
-        base_g = 11.0 + 16.0 * math.sin(ty * math.pi * 0.88) + 4.0 * (1.0 - abs(ty - 0.62) * 1.6)
-        base_b = 24.0 + 30.0 * math.sin(ty * math.pi * 0.86) + 12.0 * (1.0 - abs(ty - 0.62) * 1.6)
-        dy_a = (y - aura_cy) / aura_ry
-        dy_a2 = dy_a * dy_a
-        dy_l = (y - left_cy) / (ch * 0.42)
-        dy_l2 = dy_l * dy_l
-        dy_m = (y - mist_cy) / (ch * 0.34)
-        dy_m2 = dy_m * dy_m
+        # Subtle vertical neutral charcoal falloff: #27282A top -> #1A1B1D bottom
+        base_v = 39.0 - 13.5 * (ty ** 0.85)
+        dy_s = (y - spot_cy) / spot_ry
+        dy_s2 = dy_s * dy_s
         for x in range(cw):
-            dx_a = (x - aura_cx) / aura_rx
-            glow_a = math.exp(-(dx_a * dx_a + dy_a2) * 1.65)
+            tx = x / max(1, cw - 1)
+            dx_s = (x - spot_cx) / spot_rx
+            # Smooth Gaussian studio top-left key light (#404145 peak)
+            spot = math.exp(-(dx_s * dx_s + dy_s2) * 1.15)
+            # Gentle secondary fill along left margin so left-side dark chrome feels rich
+            left_fill = max(0.0, 1.0 - tx / 0.55)
+            left_fill = left_fill * left_fill * (1.0 - 0.55 * ty)
+            lum = base_v + spot * 25.0 + left_fill * 6.5
+            # Barely perceptible cool-neutral studio tint (+1 B at midtones, R==G) matching mockup
+            r = lum
+            g = lum + 0.5
+            b = lum + 2.5
+            cpx[x, y] = (clamp_u8(int(round(r))), clamp_u8(int(round(g))), clamp_u8(int(round(b))))
 
-            dx_l = (x - left_cx) / (cw * 0.36)
-            glow_l = math.exp(-(dx_l * dx_l + dy_l2) * 1.8)
-
-            dx_m = (x - mist_cx) / (cw * 0.28)
-            glow_m = math.exp(-(dx_m * dx_m + dy_m2) * 2.1)
-
-            r = base_r + glow_a * 30.0 + glow_l * 16.0 + glow_m * 10.0
-            g = base_g + glow_a * 46.0 + glow_l * 24.0 + glow_m * 18.0
-            b = base_b + glow_a * 80.0 + glow_l * 48.0 + glow_m * 36.0
-            cpx[x, y] = (clamp_u8(int(r)), clamp_u8(int(g)), clamp_u8(int(b)))
-
-    # 2. Delicate starlight, faint diagonal shooting star on upper-left, and winter snow motes
-    stars_layer = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
-    sdraw = ImageDraw.Draw(stars_layer)
-    # Subtle shooting star on the upper-left sky (balances the right-side anime figure)
-    sx0, sy0 = int(cw * 0.045), int(ch * 0.34)
-    sx1, sy1 = int(cw * 0.165), int(ch * 0.22)
-    steps = 90
-    for s in range(steps):
-        t = s / float(steps)
-        px_s = int(sx0 + (sx1 - sx0) * t)
-        py_s = int(sy0 + (sy1 - sy0) * t)
-        al = int(((1.0 - t) ** 1.8) * 165)
-        rad = 2 if s < 4 else 1
-        sdraw.ellipse((px_s - rad, py_s - rad, px_s + rad, py_s + rad), fill=(210, 232, 255, al))
-
-    rng = 0x5EED2026
-    for i in range(145):
-        rng = (rng * 1664525 + 1013904223) & 0xFFFFFFFF
-        sx = int((rng >> 8) % cw)
-        rng = (rng * 1664525 + 1013904223) & 0xFFFFFFFF
-        sy = int((rng >> 8) % ch)
-        rng = (rng * 1664525 + 1013904223) & 0xFFFFFFFF
-        mag = (rng >> 8) % 100
-        center_fade = 0.45 if (cw * 0.24 < sx < cw * 0.72 and ch * 0.24 < sy < ch * 0.72) else 1.0
-        if mag > 88:
-            rad = 2 if (mag > 95) else 1
-            al = int(min(210, (120 + (mag - 88) * 7) * center_fade))
-            sdraw.ellipse((sx - rad, sy - rad, sx + rad, sy + rad), fill=(215, 232, 255, al))
-        else:
-            al = int((32 + (mag % 65)) * center_fade)
-            sdraw.point((sx, sy), fill=(185, 212, 248, al))
-    canvas = Image.alpha_composite(canvas.convert("RGBA"), stars_layer).convert("RGB")
-
-    # 3. Extract foreground manga figure with crisp anti-aliased alpha matte
+    # 2. Extract foreground manga figure with crisp anti-aliased alpha matte
     gray = im.convert("L")
     alpha = build_manga_fg_alpha(gray, thresh=232)
 
-    # Cool moonlit pearl-silver tone mapping (preserves crisp ink blacks while softening
-    # stark paper white into luminous silver-blue pearl that harmonizes with frosted glass)
+    # Pure crisp neutral monochrome tone mapping (R == G == B: #040404 ink -> #F4F4F4 highlights)
     gpx = gray.load()
     toned = Image.new("RGB", gray.size)
     tpx = toned.load()
@@ -220,79 +178,81 @@ def compose_portrait_manga_nocturne(im: Image.Image, out_w: int, out_h: int) -> 
     for y in range(gh):
         for x in range(gw):
             v = gpx[x, y] / 255.0
-            v = max(0.0, min(1.0, (v - 0.04) / 0.96))
-            r = 8.0 + (212.0 * (v ** 0.95))
-            g = 12.0 + (222.0 * (v ** 0.93))
-            b = 24.0 + (234.0 * (v ** 0.90))
-            tpx[x, y] = (clamp_u8(int(r)), clamp_u8(int(g)), clamp_u8(int(b)))
+            v = max(0.0, min(1.0, (v - 0.02) / 0.96))
+            # Crisp ink blacks + clean bright whites matching pure monochrome artwork
+            val = clamp_u8(int(round(3.0 + 241.0 * (v ** 0.97))))
+            tpx[x, y] = (val, val, val)
 
     fg_rgba = toned.convert("RGBA")
     fg_rgba.putalpha(alpha)
 
-    # Scale full figure cleanly with gentle breathing room around SM8550 & top-right clock
+    # Scale figure to ~94.5% height anchored right so BOTH of her eyes & face clear the
+    # right edge of the centered OS cards cleanly while her left hair/skirt sits smoothly
+    # behind the right ~18% of the frosted-glass cards and utility capsule (exact mockup framing).
     scale = (ch * 0.945) / gh
     fg_w = int(round(gw * scale))
     fg_h = int(round(gh * scale))
     fg_scaled = fg_rgba.resize((fg_w, fg_h), Image.Resampling.LANCZOS)
 
-    pos_x = cw - fg_w + int(round(cw * 0.036))
-    pos_y = ch - fg_h
-
-    # Subtle outer cool-moonlight rim glow behind the figure so black dress edges separate crisply
-    glow_mask = fg_scaled.split()[3].filter(ImageFilter.GaussianBlur(radius=18))
-    glow_layer = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
-    glow_solid = Image.new("RGBA", (fg_w, fg_h), (125, 178, 255, 0))
-    glow_alpha = glow_mask.point(lambda p: int(p * 0.32))
-    glow_solid.putalpha(glow_alpha)
-    glow_layer.paste(glow_solid, (pos_x, pos_y), glow_solid)
+    pos_x = cw - fg_w + int(round(cw * 0.044))
+    pos_y = ch - fg_h + int(round(ch * 0.010))
 
     fg_layer = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
     fg_layer.paste(fg_scaled, (pos_x, pos_y), fg_scaled)
 
-    # Smooth feather on the left edge entering center UI cards (zero hard seams!)
+    # Smooth feather along far-left hair tips + upper-left baton tip into the matte charcoal
+    # canvas (preserving crisp full opacity across her face, torso, dress, and right side).
     fpx = fg_layer.load()
     for y in range(ch):
+        ty = y / float(ch)
         for x in range(cw):
             r, g, b, a = fpx[x, y]
             if a == 0:
                 continue
-            if x < cw * 0.70:
-                t = max(0.0, min(1.0, (x - cw * 0.50) / (cw * 0.20)))
-                # Smoothstep
-                s = t * t * (3.0 - 2.0 * t)
-                dim = 0.45 + 0.55 * s
-                fpx[x, y] = (int(r * dim), int(g * dim), int(b * dim), a)
+            tx = x / float(cw)
+            alpha_mul = 1.0
+            # Soft left-edge fade where trailing hair strands enter center-left
+            if tx < 0.74:
+                u = max(0.0, min(1.0, (tx - 0.58) / 0.16))
+                s = u * u * (3.0 - 2.0 * u)
+                alpha_mul *= (0.18 + 0.82 * s)
+            # Gentle top-left baton tip fade near the top header bar
+            if ty < 0.12 and tx < 0.80:
+                u = max(0.0, min(1.0, (ty - 0.03) / 0.09))
+                s = u * u * (3.0 - 2.0 * u)
+                alpha_mul *= (0.28 + 0.72 * s)
+            if alpha_mul < 0.999:
+                fpx[x, y] = (r, g, b, clamp_u8(int(round(a * alpha_mul))))
 
-    out_rgba = Image.alpha_composite(canvas.convert("RGBA"), glow_layer)
-    out_rgba = Image.alpha_composite(out_rgba, fg_layer)
+    out_rgba = Image.alpha_composite(canvas.convert("RGBA"), fg_layer)
 
-    # 4. Silky smooth top & bottom dark atmospheric scrims (zero visible edges!) so the
-    #    top-right RTC clock ("20:34") and bottom keycap legend ("[D] 设为默认") pop crisply
+    # 3. Silky smooth top & bottom neutral charcoal scrims so top-right "20:34 | [ ] ⚙"
+    #    and bottom keycaps "[D] 设为默认" stay effortlessly readable with zero hard edges.
     scrim = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
     scpx = scrim.load()
     for y in range(ch):
         ty = y / float(ch)
-        # Smooth top gradient behind header bar (0..13% height)
         top_a = 0.0
-        if ty < 0.14:
-            u = 1.0 - (ty / 0.14)
-            top_a = (u * u) * 0.62
-        # Smooth bottom floor gradient behind keycap legend (78%..100% height)
+        if ty < 0.12:
+            u = 1.0 - (ty / 0.12)
+            top_a = (u * u) * 0.52
         bot_a = 0.0
-        if ty > 0.78:
-            u = (ty - 0.78) / 0.22
-            bot_a = (u * u) * 0.72
+        if ty > 0.80:
+            u = (ty - 0.80) / 0.20
+            bot_a = (u * u) * 0.78
         if top_a > 0.0 or bot_a > 0.0:
             for x in range(cw):
                 tx = x / float(cw)
-                # Slightly stronger bottom scrim in the center legend zone [0.22..0.76], lighter on far right
                 a_here = top_a
                 if bot_a > 0.0:
-                    cx_d = max(0.0, 1.0 - abs(tx - 0.50) / 0.44)
-                    b_here = bot_a * (0.45 + 0.55 * cx_d)
+                    # Focus dark floor softly under the centered keycap legend [0.24..0.76],
+                    # keeping the far-right anime boot & skirt crisp and untouched.
+                    cx_d = max(0.0, 1.0 - abs(tx - 0.52) / 0.34)
+                    cx_s = cx_d * cx_d * (3.0 - 2.0 * cx_d)
+                    b_here = bot_a * (0.12 + 0.88 * cx_s)
                     if b_here > a_here:
                         a_here = b_here
-                scpx[x, y] = (7, 12, 26, clamp_u8(int(a_here * 255.0)))
+                scpx[x, y] = (24, 25, 28, clamp_u8(int(a_here * 255.0)))
 
     out_rgba = Image.alpha_composite(out_rgba, scrim)
     return out_rgba.convert("RGB").resize((out_w, out_h), Image.Resampling.LANCZOS)
@@ -338,11 +298,12 @@ def main() -> int:
     px = resized.load()
     rgb565: list[int] = []
     for y in range(args.height):
-        brow = BAYER_4X4[y & 3]
         for x in range(args.width):
             r, g, b = px[x, y]
-            # Ordered dither scaled to 1/2 quantization step (8 for 5-bit R/B, 4 for 6-bit G)
-            t = (brow[x & 3] + 0.5) / 16.0 - 0.5
+            # Interleaved Gradient Noise (IGN) dither eliminates periodic 4x4 grid artifacts
+            # when bilinearly upscaled 4x to 3048x2032 while keeping smooth matte charcoal banding-free.
+            ign = (52.9829189 * ((0.06711056 * x + 0.00583715 * y) % 1.0)) % 1.0
+            t = ign - 0.5
             rd = clamp_u8(int(round(r + t * 7.5)))
             gd = clamp_u8(int(round(g + t * 3.5)))
             bd = clamp_u8(int(round(b + t * 7.5)))
