@@ -1622,7 +1622,11 @@ DarwinBootEntry (EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable)
   Status = gBS->InstallMultipleProtocolInterfaces (&ImageHandle, &gUniXNULoaderProtocolGuid, &mLoader, NULL);
   if (!EFI_ERROR (Status)) {
     Loaded->Unload = Unload;
-    Print (L"DARWINBOOT: loader v2 installed EL%u\n", (UINT32)(DarwinCurrentEl () >> 2));
+    UINT32 El = (UINT32)(DarwinCurrentEl () >> 2);
+    DEBUG ((DEBUG_ERROR, "DARWINBOOT: loader v2 installed EL%u (ConOut=%p)\n", El, (gST != NULL) ? gST->ConOut : NULL));
+    if (gST != NULL && gST->ConOut != NULL) {
+      Print (L"DARWINBOOT: loader v2 installed EL%u\n", El);
+    }
   }
   return Status;
 }

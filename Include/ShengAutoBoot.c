@@ -1685,8 +1685,11 @@ ShengShowDynamicBootMenu (
   UINT32  StatusCol = Countdown ? SHARKY_COL_STATUS_TX : SHARKY_COL_STATUS_MUTED;
   ShengFormatCountdownStatus (LangEn, Countdown, LastRemSec, Items[Selected].Label, StatusBuf, sizeof (StatusBuf));
 
+  DEBUG ((DEBUG_ERROR, "[MENU] Entering menu: items=%u def=%u gop=%p useGop=%u %ux%u stride=%u\n",
+          ItemCount, DefaultIndex, Gop, UseGop ? 1U : 0U, Fb.Width, Fb.Height, Fb.Stride));
   if (UseGop) {
     SharkyMenuRenderRich (&Fb, SpecPtr, Selected, DefaultIndex, Countdown ? 1000U : 0U, StatusBuf, StatusCol, LayoutPtr);
+    DEBUG ((DEBUG_ERROR, "[MENU] RenderRich done, presenting...\n"));
     ShengPresentMenu (Gop, &Fb, DirectPixels, UseBltOnly, NULL);
   } else if (gST != NULL && gST->ConOut != NULL) {
     gST->ConOut->ClearScreen (gST->ConOut);
@@ -2115,6 +2118,7 @@ ShengTryBootFromAllFs (VOID)
   DEBUG ((DEBUG_ERROR, "[WIN] 2. UFS=%u SCSI=%u BLK=%u FS=%u\n",
           (UINT32)UfsCount, (UINT32)ScsiCount, (UINT32)BlkCount, (UINT32)FsCount));
 
+  DEBUG ((DEBUG_ERROR, "[BOOT] 3. GPT repair + dualboot slot migration check...\n"));
   ShengRepairAllUfsGptHeaders ();
   ShengAutoMigrateLegacyToDualbootSlot ();
 
@@ -2124,6 +2128,9 @@ ShengTryBootFromAllFs (VOID)
 
   SHENG_HW_TELEMETRY Hw;
   ShengDetectHwTelemetry (&Hw);
+  DEBUG ((DEBUG_ERROR, "[BOOT] 4. HW: ram=%uGB stor=%uGB win11MiB=%Lu udMiB=%Lu macRoot=%u\n",
+          Hw.RamGb, Hw.StorageGb, Hw.Win11Bytes >> 20, Hw.UserdataBytes >> 20,
+          Hw.UserdataHasMacOsRoot ? 1U : 0U));
 
   SHARKY_NVRAM_HINT NvHints[16];
   UINT32 NvHintCount = ShengLoadNvramBootHints (NvHints, 16U);
@@ -2134,6 +2141,8 @@ ShengTryBootFromAllFs (VOID)
   SHARKY_SWITCH_DECISION AndroidDec = SharkySwitchNoAction;
   UINT32 AndroidOsVer = 0U;
   ShengProbeAndroidSlot (&AndroidDec, &AndroidOsVer);
+  DEBUG ((DEBUG_ERROR, "[BOOT] 5. AndroidDec=%u OsVer=0x%x NvHints=%u\n",
+          (UINT32)AndroidDec, AndroidOsVer, NvHintCount));
   BOOLEAN HasAndroid = (AndroidDec != SharkySwitchNoAction);
   UINT32  MaxEfiItems = SHARKY_MENU_MAX_ITEMS - (HasAndroid ? 4U : 3U);
 
@@ -2541,6 +2550,9 @@ ShengTryBootFromAllFs (VOID)
     }
   }
 
+  DEBUG ((DEBUG_ERROR, "[BOOT] 6. Summary: items=%u def=%u win=%u mac=%u and=%u autoPe=%u once=%u\n",
+          ItemCount, DefaultIdx, HasWin11 ? 1U : 0U, HasMacOs ? 1U : 0U,
+          HasAndroid ? 1U : 0U, AutoWinPeFast ? 1U : 0U, OnceMatched ? 1U : 0U));
   if (!OnceMatched) {
     ChosenIdx = ShengShowDynamicBootMenu (Items, ItemCount, &DefaultIdx, &Cfg, CfgFsHandle, &Hw, AutoWinPeFast);
   }

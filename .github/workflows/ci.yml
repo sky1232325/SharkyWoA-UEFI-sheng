@@ -305,8 +305,13 @@ jobs:
                   "    LogHdr[1] = Pos;\n"
                   "    WriteBackDataCacheRange ((VOID *)(UINTN)0xA7605000ULL, 0x7000U);\n"
                   "  }\n"
+                  "#ifndef SHENG_VERBOSE_FB\n"
+                  "  if (InterruptState) {\n"
+                  "    ArmEnableInterrupts ();\n"
+                  "  }\n"
                   "  /* SHENG_SILENT_FB: never draw Mu-Silicium or KernelErrataPatcherLib debug logs onto screen */\n"
-                  "  return NumberOfBytes;\n\n"
+                  "  return NumberOfBytes;\n"
+                  "#endif\n\n"
                   "  // Write Debug Message to Frame Buffer"
               )
               if "0x474C4853U" not in ftxt:
@@ -316,8 +321,13 @@ jobs:
                   assert "  // Write Debug Message to Frame Buffer" in ftxt, "FrameBufferSerialPortLib hook missing!"
                   fb_ser.write_text(ftxt.replace(
                       "  // Write Debug Message to Frame Buffer",
+                      "#ifndef SHENG_VERBOSE_FB\n"
+                      "  if (InterruptState) {\n"
+                      "    ArmEnableInterrupts ();\n"
+                      "  }\n"
                       "  /* SHENG_SILENT_FB: never draw Mu-Silicium or KernelErrataPatcherLib debug logs onto screen */\n"
-                      "  return NumberOfBytes;\n\n"
+                      "  return NumberOfBytes;\n"
+                      "#endif\n\n"
                       "  // Write Debug Message to Frame Buffer",
                       1,
                   ))
@@ -517,11 +527,14 @@ jobs:
           cp out_uefi/UEFI-sheng.img out_uefi/UEFI-sheng-12gb.img
           cp out_uefi/UEFI-sheng.img out_uefi/UEFI-sheng-16gb.img
 
-          # Incremental rebuild with SHENG_FASTBOOT_TEST_BUILD (single-arm 900s EBS watchdog + immediate fastboot fallback)
+          # Incremental rebuild with SHENG_FASTBOOT_TEST_BUILD + SHENG_VERBOSE_FB (on-screen SEC/DXE diagnostic log + 900s EBS watchdog)
+          sleep 1
           BG_H1="uefi-src/Platforms/Xiaomi/shengPkg/Include/ShengBootGuard.h"
           BG_H2="uefi-src/Silicon/Qualcomm/QcomPkg/Library/PlatformBootManagerLib/ShengBootGuard.h"
+          FB_SER="uefi-src/Silicon/Silicium/SiliciumPkg/Library/FrameBufferSerialPortLib/FrameBufferSerialPortLib.c"
           { echo "#define SHENG_FASTBOOT_TEST_BUILD 1"; cat "$BG_H1"; } > "${BG_H1}.tmp" && mv "${BG_H1}.tmp" "$BG_H1"
           cp "$BG_H1" "$BG_H2"
+          { echo "#define SHENG_VERBOSE_FB 1"; cat "$FB_SER"; } > "${FB_SER}.tmp" && mv "${FB_SER}.tmp" "$FB_SER"
           (cd uefi-src && export CLANGPDB_AARCH64_PREFIX=aarch64-linux-gnu- && python3 ./build_uefi.py -d sheng -r DEBUG)
           FD_TEST=$(find uefi-src/Build/shengPkg -name "*.fd" | head -n 1)
           echo "Built Test FD=$FD_TEST"
