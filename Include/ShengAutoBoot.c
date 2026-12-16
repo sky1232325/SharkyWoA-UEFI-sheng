@@ -22,6 +22,7 @@
 #include "SharkyBootMenu.h"
 #include "SharkyBootConfig.h"
 #include "SharkySlotCore.h"
+#include "ShengWn8030Kbd.h"
 
 /* 4-arg ARM SMCCC 1.1 SMC helper for Qualcomm SCM (SDI disable + TCSR dload clear) */
 STATIC UINT64 __attribute__((noinline))
@@ -1190,6 +1191,122 @@ ShengSaveBootCfg (IN EFI_HANDLE FsHandle, IN CONST SHARKY_BOOT_CFG *Cfg)
   return Ok;
 }
 
+STATIC UINT32
+ShengWn8030MmioRead32 (IN VOID *Ctx, IN UINT64 PhysAddr)
+{
+  (VOID)Ctx;
+  UINT32 Val = *(volatile UINT32 *)(UINTN)PhysAddr;
+  __asm__ volatile ("dsb sy" ::: "memory");
+  return Val;
+}
+
+STATIC VOID
+ShengWn8030MmioWrite32 (IN VOID *Ctx, IN UINT64 PhysAddr, IN UINT32 Value)
+{
+  (VOID)Ctx;
+  *(volatile UINT32 *)(UINTN)PhysAddr = Value;
+  __asm__ volatile ("dsb sy" ::: "memory");
+}
+
+STATIC VOID
+ShengWn8030StallUsCb (IN VOID *Ctx, IN UINT32 Microseconds)
+{
+  (VOID)Ctx;
+  gBS->Stall ((UINTN)Microseconds);
+}
+
+STATIC BOOLEAN
+ShengReadWn8030FromFs (
+  IN  EFI_HANDLE    FsHandle,
+  OUT UINT8       **OutBuf,
+  OUT UINT32       *OutSize,
+  OUT CONST CHAR8 **OutPathTag
+  )
+{
+  STATIC CONST CHAR16 *CONST kPaths[2] = {
+    L"\\EFI\\SharkyWoA\\wn8030_mcu.bin",
+    L"\\EFI\\UniXNU\\wn8030_mcu.bin"
+  };
+  STATIC CONST CHAR8 *CONST kTags[2] = {
+    "\\EFI\\SharkyWoA\\wn8030_mcu.bin",
+    "\\EFI\\UniXNU\\wn8030_mcu.bin"
+  };
+  if (FsHandle == NULL) {
+    return FALSE;
+  }
+  EFI_SIMPLE_FILE_SYSTEM_PROTOCOL *Fs   = NULL;
+  EFI_FILE_PROTOCOL               *Root = NULL;
+  if (EFI_ERROR (gBS->HandleProtocol (FsHandle, &gEfiSimpleFileSystemProtocolGuid, (VOID **)&Fs)) ||
+      Fs == NULL || EFI_ERROR (Fs->OpenVolume (Fs, &Root)) || Root == NULL) {
+    return FALSE;
+  }
+  BOOLEAN Found = FALSE;
+  for (UINTN P = 0; P < 2U && !Found; P++) {
+    EFI_FILE_PROTOCOL *File = NULL;
+    if (EFI_ERROR (Root->Open (Root, &File, (CHAR16 *)kPaths[P], EFI_FILE_MODE_READ, 0)) || File == NULL) {
+      continue;
+    }
+    UINTN InfoSz = 0;
+    EFI_FILE_INFO *Info = NULL;
+    if (File->GetInfo (File, &gEfiFileInfoGuid, &InfoSz, NULL) == EFI_BUFFER_TOO_SMALL && InfoSz > 0) {
+      Info = AllocatePool (InfoSz);
+      if (Info != NULL && !EFI_ERROR (File->GetInfo (File, &gEfiFileInfoGuid, &InfoSz, Info)) &&
+          (Info->Attribute & EFI_FILE_DIRECTORY) == 0 &&
+          Info->FileSize >= SHENG_WN8030_IMAGE_MIN &&
+          Info->FileSize <= SHENG_WN8030_IMAGE_MAX) {
+        UINTN FileSz = (UINTN)Info->FileSize;
+        UINT8 *Buf = AllocatePool (FileSz);
+        if (Buf != NULL) {
+          UINTN ReadSz = FileSz;
+          if (!EFI_ERROR (File->Read (File, &ReadSz, Buf)) && ReadSz == FileSz) {
+            *OutBuf     = Buf;
+            *OutSize    = (UINT32)FileSz;
+            *OutPathTag = kTags[P];
+            Found       = TRUE;
+          } else {
+            FreePool (Buf);
+          }
+        }
+      }
+      if (Info != NULL) { FreePool (Info); }
+    }
+    File->Close (File);
+  }
+  Root->Close (Root);
+  return Found;
+}
+
+/* Dynamically load WN8030 RAM image from ESP (\EFI\SharkyWoA\wn8030_mcu.bin, fallback
+ * \EFI\UniXNU\wn8030_mcu.bin). Returns FALSE immediately (0 ms delay) if absent. */
+STATIC BOOLEAN
+ShengLoadWn8030Firmware (
+  IN  EFI_HANDLE    CfgFsHandle,
+  OUT UINT8       **OutBuf,
+  OUT UINT32       *OutSize,
+  OUT CONST CHAR8 **OutPathTag
+  )
+{
+  *OutBuf     = NULL;
+  *OutSize    = 0U;
+  *OutPathTag = "";
+  if (CfgFsHandle != NULL && ShengReadWn8030FromFs (CfgFsHandle, OutBuf, OutSize, OutPathTag)) {
+    return TRUE;
+  }
+  UINTN       HandleCount = 0;
+  EFI_HANDLE *Handles     = NULL;
+  if (EFI_ERROR (gBS->LocateHandleBuffer (ByProtocol, &gEfiSimpleFileSystemProtocolGuid, NULL, &HandleCount, &Handles)) ||
+      Handles == NULL) {
+    return FALSE;
+  }
+  BOOLEAN Found = FALSE;
+  for (UINTN I = 0; I < HandleCount && !Found; I++) {
+    if (Handles[I] == CfgFsHandle) { continue; }
+    Found = ShengReadWn8030FromFs (Handles[I], OutBuf, OutSize, OutPathTag);
+  }
+  FreePool (Handles);
+  return Found;
+}
+
 STATIC BOOLEAN
 ShengPollKey (OUT EFI_INPUT_KEY *Key)
 {
@@ -1210,6 +1327,27 @@ ShengPollKey (OUT EFI_INPUT_KEY *Key)
     }
     FreePool (Handles);
     return Got;
+  }
+  return FALSE;
+}
+
+STATIC BOOLEAN
+ShengPollKeyEx (IN OUT SHENG_WN8030_CTX *Wn8030 OPTIONAL, OUT EFI_INPUT_KEY *Key)
+{
+  if (ShengPollKey (Key)) {
+    return TRUE;
+  }
+  if (Wn8030 != NULL && Wn8030->Active) {
+    SHENG_WN8030_KEY WKey;
+    if (!ShengWn8030PopKey (Wn8030, &WKey)) {
+      ShengWn8030Service (Wn8030, 0U);
+      if (!ShengWn8030PopKey (Wn8030, &WKey)) {
+        return FALSE;
+      }
+    }
+    Key->ScanCode    = WKey.ScanCode;
+    Key->UnicodeChar = WKey.UnicodeChar;
+    return TRUE;
   }
   return FALSE;
 }
@@ -1563,6 +1701,36 @@ ShengShowDynamicBootMenu (
   }
 
   SharkyInitMenuSpec (SpecPtr, LangEn ? 1U : 0U);
+
+  /* Optional magnetic keyboard cover (Nanosic WN8030 on I2C9 / QUP2 SE1):
+   * Loads runtime firmware from ESP, skips immediately with 0 delay if absent/closed/folded,
+   * and ALWAYS tears down to cold reset at `chosen:` before any OS handoff! */
+  SHENG_WN8030_CTX *Wn8030 = AllocateZeroPool (sizeof (SHENG_WN8030_CTX));
+  if (Wn8030 != NULL) {
+    UINT8       *FwBuf  = NULL;
+    UINT32       FwSize = 0U;
+    CONST CHAR8 *FwPath = "";
+    if (ShengLoadWn8030Firmware (CfgFsHandle, &FwBuf, &FwSize, &FwPath) && FwBuf != NULL) {
+      SHENG_WN8030_OPS WnOps;
+      WnOps.Read32  = ShengWn8030MmioRead32;
+      WnOps.Write32 = ShengWn8030MmioWrite32;
+      WnOps.StallUs = ShengWn8030StallUsCb;
+      WnOps.Ctx     = NULL;
+      int Ok = ShengWn8030Init (Wn8030, &WnOps, FwBuf, FwSize, SHENG_WN8030_DEFAULT_KHZ);
+      FreePool (FwBuf);
+      FwBuf = NULL;
+      DEBUG ((DEBUG_ERROR, "[WN8030] init=%d stage=%d detail=0x%x rom=0x%02x attach=%u hall=%u gpio56=%u fw=%a (%uB)\n",
+              Ok, Wn8030->FailStage, (UINT32)Wn8030->FailDetail, (UINT32)Wn8030->RomId,
+              (UINT32)Wn8030->CoverAttached, (UINT32)Wn8030->HallGated, (UINT32)Wn8030->StatusPinLevel,
+              FwPath, FwSize));
+      if (Ok) {
+        SpecPtr->KeyboardReady = 1U;
+      }
+    } else {
+      DEBUG ((DEBUG_ERROR, "[WN8030] firmware not found on ESP; using Volume/Power/USB keys\n"));
+    }
+  }
+
   ShengFormatClockText (LangEn, SpecPtr->ClockText, sizeof (SpecPtr->ClockText));
   if (Cfg != NULL && Cfg->Title[0] != '\0') {
     SharkyCopyUtf8 (SpecPtr->Title, sizeof (SpecPtr->Title), Cfg->Title);
@@ -1611,7 +1779,7 @@ ShengShowDynamicBootMenu (
 
   for (UINTN Drain = 0; Drain < 16; Drain++) {
     EFI_INPUT_KEY Junk;
-    if (!ShengPollKey (&Junk)) { break; }
+    if (!ShengPollKeyEx (Wn8030, &Junk)) { break; }
   }
 
   SHARKY_FB Fb;
@@ -1701,7 +1869,7 @@ ShengShowDynamicBootMenu (
 
   for (;;) {
     EFI_INPUT_KEY Key;
-    if (ShengPollKey (&Key)) {
+    if (ShengPollKeyEx (Wn8030, &Key)) {
       BOOLEAN NeedRedraw = FALSE;
       BOOLEAN CustomToast = FALSE;
       if (Countdown) {
@@ -1808,7 +1976,21 @@ ShengShowDynamicBootMenu (
       }
     }
 
-    gBS->Stall (50000);
+    if (Wn8030 != NULL && Wn8030->Active) {
+      /* 5 x 10 ms sub-slices give <10 ms WN8030 key latency while preserving 50 ms countdown cadence */
+      for (UINT32 Sub = 0U; Sub < 5U; Sub++) {
+        gBS->Stall (10000);
+        ShengWn8030Service (Wn8030, 10U);
+        if (Wn8030->QueueCount > 0U) {
+          break;
+        }
+      }
+      if (Wn8030->QueueCount > 0U) {
+        continue;
+      }
+    } else {
+      gBS->Stall (50000);
+    }
 
     if (Countdown) {
       ElapsedSlices++;
@@ -1830,6 +2012,14 @@ ShengShowDynamicBootMenu (
   }
 
 chosen:
+  /* Mandatory cold-reset teardown of WN8030 & QUP2 SE1 on EVERY exit path before OS handoff! */
+  if (Wn8030 != NULL) {
+    DEBUG ((DEBUG_ERROR, "[WN8030] shutdown: active=%u frames=%u keys=%u err=%u\n",
+            (UINT32)Wn8030->Active, Wn8030->FramesRead, Wn8030->KeysQueued, Wn8030->I2cErrors));
+    ShengWn8030Shutdown (Wn8030);
+    FreePool (Wn8030);
+    Wn8030 = NULL;
+  }
   if (DefaultIndexIo != NULL) {
     *DefaultIndexIo = DefaultIndex;
   }

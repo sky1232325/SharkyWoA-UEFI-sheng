@@ -113,7 +113,8 @@ typedef struct {
 } SHARKY_MENU_ENTRY_DESC;
 
 typedef struct {
-  sharky_u32             LangEn; /* 0 = zh-CN, 1 = en-US */
+  sharky_u32             LangEn;        /* 0 = zh-CN, 1 = en-US */
+  sharky_u32             KeyboardReady; /* 1 when WN8030 magnetic keyboard cover is active */
   char                   BrandName[48];
   char                   ClockText[16]; /* Optional "HH:MM" top-right RTC clock */
   char                   Title[SHARKY_MENU_TEXT_MAX];
@@ -2114,8 +2115,11 @@ static inline void
 SharkyDrawKeycapLegend (const SHARKY_FB *Fb, const SHARKY_MENU_LAYOUT *L)
 {
   if (Fb == NULL || Fb->Pixels == NULL || L == NULL) { return; }
-  const char *LblNav  = L->LangEn ? "Navigate"     : "切换系统";
-  const char *LblBoot = L->LangEn ? "Boot"         : "确认启动";
+  const sharky_u32 Kb = L->Spec.KeyboardReady;
+  const char *LblNav  = L->LangEn ? (Kb ? "Arrows/Vol Navigate" : "Vol/Arrows Navigate")
+                                  : (Kb ? "方向/音量 切换" : "音量+/- 切换");
+  const char *LblBoot = L->LangEn ? (Kb ? "Enter/Power Boot" : "Power/Enter Boot")
+                                  : (Kb ? "回车/电源 启动" : "电源/回车 启动");
   const char *LblQck  = L->LangEn ? "Quick Select" : "快速选择";
   const char *LblDef  = L->LangEn ? "Set Default"  : "设为默认";
 
@@ -2177,6 +2181,7 @@ SharkyInitMenuSpec (SHARKY_MENU_SPEC *Spec, sharky_u32 LangEn)
 {
   if (Spec == NULL) { return; }
   Spec->LangEn = LangEn ? 1u : 0u;
+  Spec->KeyboardReady = 0u;
   Spec->ItemCount = 0u;
   SharkyCopyUtf8 (Spec->BrandName, sizeof (Spec->BrandName), "幻梦OuO");
   Spec->ClockText[0] = '\0';
@@ -2184,12 +2189,12 @@ SharkyInitMenuSpec (SHARKY_MENU_SPEC *Spec, sharky_u32 LangEn)
     SharkyCopyUtf8 (Spec->Title, sizeof (Spec->Title), "Select Operating System");
     SharkyCopyUtf8 (Spec->HwInfo, sizeof (Spec->HwInfo), "Xiaomi Pad 6S Pro  ·  SM8550");
     SharkyCopyUtf8 (Spec->FooterHint, sizeof (Spec->FooterHint),
-      "Up/Down Navigate   ·   Enter Boot   ·   1-2 Quick Select   ·   D Set Default");
+      "Vol/Arrows Navigate   ·   Power/Enter Boot   ·   1-2 Quick Select   ·   D Set Default");
   } else {
     SharkyCopyUtf8 (Spec->Title, sizeof (Spec->Title), "选择启动系统");
     SharkyCopyUtf8 (Spec->HwInfo, sizeof (Spec->HwInfo), "小米平板 6S Pro  ·  SM8550");
     SharkyCopyUtf8 (Spec->FooterHint, sizeof (Spec->FooterHint),
-      "↑↓ 切换系统   ·   ↵ 确认启动   ·   1 2 快速选择   ·   D 设为默认");
+      "音量+/- / 方向 切换   ·   电源/回车 启动   ·   1-2 快速选择   ·   D 设为默认");
   }
   for (sharky_u32 i = 0u; i < SHARKY_MENU_MAX_ITEMS; i++) {
     Spec->Items[i].Label[0] = '\0';

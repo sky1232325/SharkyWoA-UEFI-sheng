@@ -901,9 +901,24 @@ main (int argc, char **argv)
     SharkyMenuRenderRich (&FbRef, &Spec, 2u, 1u, 0u, "已将 小米澎湃 OS 设为默认启动项", SHARKY_COL_STATUS_OK, NULL);
     assert (memcmp (Inc, Ref, N * sizeof (uint32_t)) == 0);
 
+    /* Verify KeyboardReady=1 adapts footer legend cleanly & keeps dirty-rect parity (ZH & EN) */
+    Spec.KeyboardReady = 1u;
+    SharkyMenuRenderRich (&FbInc, &Spec, 0u, 0u, 1000u, "5 秒后自动启动 Windows 11 | 按任意键取消", SHARKY_COL_STATUS_TX, &L);
+    SharkyMenuRenderRich (&FbRef, &Spec, 0u, 0u, 1000u, "5 秒后自动启动 Windows 11 | 按任意键取消", SHARKY_COL_STATUS_TX, NULL);
+    assert (memcmp (Inc, Ref, N * sizeof (uint32_t)) == 0);
+    Spec.KeyboardReady = 0u;
+    SharkyMenuRenderRich (&FbRef, &Spec, 0u, 0u, 1000u, "5 秒后自动启动 Windows 11 | 按任意键取消", SHARKY_COL_STATUS_TX, NULL);
+    assert (memcmp (Inc, Ref, N * sizeof (uint32_t)) != 0);
+    Spec.LangEn = 1u;
+    Spec.KeyboardReady = 1u;
+    SharkyMenuRenderRich (&FbInc, &Spec, 0u, 0u, 1000u, "5 sec until Windows 11 | Press any key to cancel", SHARKY_COL_STATUS_TX, &L);
+    Spec.KeyboardReady = 0u;
+    SharkyMenuRenderRich (&FbRef, &Spec, 0u, 0u, 1000u, "5 sec until Windows 11 | Press any key to cancel", SHARKY_COL_STATUS_TX, NULL);
+    assert (memcmp (Inc, Ref, N * sizeof (uint32_t)) != 0);
+
     free (Inc);
     free (Ref);
-    printf ("[PASS] Rich 5-item Glassmorphic+Utility dirty-rect parity (countdown ring + default toggle + utility focus)\n");
+    printf ("[PASS] Rich 5-item Glassmorphic+Utility dirty-rect parity (countdown ring + default toggle + utility focus + KeyboardReady footer)\n");
   }
 
   /* Verify SharkyParseUniXnuToml() against real cd88cg15-acd unixnu.toml + edge cases */

@@ -31,6 +31,7 @@ jobs:
             -Iwinuefi/Include winuefi/tests/test_sharky_menu_host.c -o /tmp/test_sharky_menu_host
           /tmp/test_sharky_menu_host
           python3 winuefi/tests/test_memory_map_host.py
+          python3 winuefi/tests/test_wn8030_uefi_host.py
           make -C winuefi/BootShim FD_BASE=0xA7100000 FD_SIZE=0x00300000
           ls -lh winuefi/BootShim/BootShim.Dualboot.bin
 
@@ -417,6 +418,7 @@ jobs:
           shutil.copy2("winuefi/Include/SharkyBootMenu.h", pbm_dir / "SharkyBootMenu.h")
           shutil.copy2("winuefi/Include/SharkyBootConfig.h", pbm_dir / "SharkyBootConfig.h")
           shutil.copy2("winuefi/Include/SharkySlotCore.h", pbm_dir / "SharkySlotCore.h")
+          shutil.copy2("winuefi/Include/ShengWn8030Kbd.h", pbm_dir / "ShengWn8030Kbd.h")
           ctxt = pbm_c.read_text().replace("\r\n", "\n")
           helper = "/* SHENG_AB_START */\n" + Path("winuefi/Include/ShengAutoBoot.c").read_text() + "\n/* SHENG_AB_END */"
           if "/* SHENG_AB_START */" in ctxt:
