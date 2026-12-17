@@ -239,9 +239,11 @@ typedef uint64_t EFI_VIRTUAL_ADDRESS;
 #define FALSE  0
 #define MAX_UINT64 UINT64_MAX
 #define EFI_PAGE_SIZE 0x1000ULL
+#define SIZE_16KB     0x4000ULL
 #define SIZE_64KB     0x10000ULL
 #define SIZE_1MB      0x100000ULL
 #define SIZE_2MB      0x200000ULL
+#define SIZE_32MB     0x2000000ULL
 
 typedef enum {
   EfiReservedMemoryType      = 0,
@@ -482,8 +484,8 @@ int main(int argc, char **argv) {
     UINT64 outside_bytes = 0;
     UINTN outside_cnt = DarwinOutsideRangesEx(
         map, map_size, stride, win_base, win_size,
-        outside_bs ? EFI_PAGE_SIZE : SIZE_64KB,
-        outside_bs ? EFI_PAGE_SIZE : SIZE_1MB,
+        outside_bs ? SIZE_16KB : SIZE_64KB,
+        outside_bs ? SIZE_16KB : SIZE_1MB,
         outside_bs,
         ex, ex_cnt,
         table, 16, &outside_bytes);
@@ -504,6 +506,42 @@ int main(int argc, char **argv) {
     free(map_raw);
     free(adt);
     free(fdt);
+    return 0;
+  }
+
+  if (strcmp(argv[1], "window-16k") == 0) {
+    assert(argc == 7);
+    size_t map_raw_sz = 0;
+    UINT8 *map_raw = read_file_all(argv[2], &map_raw_sz);
+    UINTN stride = (UINTN)strtoull(argv[3], NULL, 0);
+    UINT64 floor = strtoull(argv[4], NULL, 0);
+    UINT64 head = strtoull(argv[5], NULL, 0);
+    UINT64 fallback = strtoull(argv[6], NULL, 0);
+    assert(stride >= sizeof(EFI_MEMORY_DESCRIPTOR));
+    assert((map_raw_sz % 32) == 0);
+    UINTN init_descs = map_raw_sz / 32;
+    UINTN map_len = init_descs * stride;
+    UINT8 *map = (UINT8 *)calloc(map_len ? map_len : 1, 1);
+    assert(map != NULL);
+    for (UINTN i = 0; i < init_descs; i++) {
+      EFI_MEMORY_DESCRIPTOR *d = (EFI_MEMORY_DESCRIPTOR *)(map + i * stride);
+      d->Type          = (UINT32)ReadUnaligned64((CONST UINT64 *)(map_raw + i * 32 + 0));
+      d->PhysicalStart = ReadUnaligned64((CONST UINT64 *)(map_raw + i * 32 + 8));
+      d->VirtualStart  = 0;
+      d->NumberOfPages = ReadUnaligned64((CONST UINT64 *)(map_raw + i * 32 + 16));
+      d->Attribute     = ReadUnaligned64((CONST UINT64 *)(map_raw + i * 32 + 24));
+    }
+    UINT64 hi_min = 0, hi_max = 0, hi_usable = 0, usable = 0;
+    UINT64 dyn = DarwinDynamicHighWindowSizeFloor(
+        map, map_len, stride, SIZE_32MB, 0x10000000ULL, 0x400000000ULL,
+        floor, fallback, &hi_min, &hi_max, &hi_usable);
+    UINT64 addr = DarwinWindowStartFloor(
+        map, map_len, stride, SIZE_32MB, 0, head, dyn, floor, MAX_UINT64, 0, &usable);
+    printf("{\"dyn_size\":%" PRIu64 ",\"addr\":%" PRIu64 ",\"usable\":%" PRIu64
+           ",\"hi_min\":%" PRIu64 ",\"hi_max\":%" PRIu64 "}\n",
+           dyn, addr, usable, hi_min, hi_max);
+    free(map);
+    free(map_raw);
     return 0;
   }
 
@@ -902,7 +940,8 @@ def main() -> None:
         # Video: 3048x1904x4 = 0x01627800 (~22.15 MiB) -> 24 MiB guard -> tail 0xB9800000..0xBAB00000 (19 MiB)
         video_base = 0xB8000000
         video_bytes = 3048 * 4 * 1904
-        win_base = 0x8C0004000
+        # With 32 MiB HeadPrefix alignment, AllocateSpan(Offset=0) places Address at exact floor 0x8C0000000.
+        win_base = 0x8C0000000
         win_size = 0x240000000
 
         for hob_gap in (False, True):
@@ -945,11 +984,14 @@ def main() -> None:
             assert_no_overlap(new_boot_a["outside"], 0xA7601000, 0xA7602000, "boot_a Info Blk RtData")
             assert_no_overlap(new_boot_a["outside"], 0xA7605000, 0xA760D000, "boot_a Log Buffer RtData")
             # Reclaimed regions MUST appear (including NoHob DBI Dump & HobOnly E7CB..FF80 & NOMAP FFE00000)
+            # Every emitted outside range must be strictly 16 KiB aligned for native 16 KiB XNU.
+            for b, s in new_boot_a["outside"]:
+                assert (b & 0x3FFF) == 0 and (s & 0x3FFF) == 0, f"unaligned 16K outside range {(hex(b), hex(s))}"
             assert_contains(new_boot_a["outside"], 0xA3080000, 0xA4A80000, "boot_a Demura-pre")
             assert_contains(new_boot_a["outside"], 0xA6100000, 0xA7000000, "boot_a DBI Dump NoHob")
             assert_contains(new_boot_a["outside"], 0xA8000000, 0xB5E00000, "boot_a Kernel")
             assert_contains(new_boot_a["outside"], 0xCCD00000, 0xCCF80000, "boot_a rmtfs")
-            assert_contains(new_boot_a["outside"], 0xE671D000, 0xFF800000, "boot_a E671..FF80 coalesced")
+            assert_contains(new_boot_a["outside"], 0xE6720000, 0xFF800000, "boot_a E672..FF80 coalesced (16K inward)")
             assert_contains(new_boot_a["outside"], 0xFFE00000, 0x100000000, "boot_a NOMAP FFE00000")
             gain_mib = (new_boot_a["outside_bytes"] - base_low_bytes) / (1 << 20)
             assert gain_mib > 610.0, f"expected >610 MiB gain on boot_a, got {gain_mib:.2f} MiB"
@@ -965,11 +1007,13 @@ def main() -> None:
             )
             assert new_standalone["has_fdt_initrd"] == 0
             assert run_cmd(exe, "allow-bs", "1", "0", "1", str(new_standalone["has_fdt_initrd"])) == "1"
-            assert_contains(new_standalone["outside"], 0xB604B000, 0xB8000000, "standalone full Kernel tail")
+            for b, s in new_standalone["outside"]:
+                assert (b & 0x3FFF) == 0 and (s & 0x3FFF) == 0, f"unaligned 16K standalone outside {(hex(b), hex(s))}"
+            assert_contains(new_standalone["outside"], 0xB604C000, 0xB8000000, "standalone full Kernel tail (16K inward)")
             standalone_gain_mib = (new_standalone["outside_bytes"] - base_low_bytes) / (1 << 20)
             assert standalone_gain_mib > 640.0, f"expected >640 MiB gain standalone, got {standalone_gain_mib:.2f} MiB"
-            total_boot_a_gib = (win_size - 0x4000 + new_boot_a["outside_bytes"]) / (1 << 30)
-            total_standalone_gib = (win_size - 0x4000 + new_standalone["outside_bytes"]) / (1 << 30)
+            total_boot_a_gib = (win_size + new_boot_a["outside_bytes"]) / (1 << 30)
+            total_standalone_gib = (win_size + new_standalone["outside_bytes"]) / (1 << 30)
             print(
                 f"[PASS] 5. 12G pipeline (hob_only_as_gap={int(hob_gap)}): "
                 f"slots={new_boot_a['outside_cnt']}/16 "
@@ -1038,6 +1082,25 @@ def main() -> None:
         assert_no_overlap(rwin["outside"], 0xA8000000, 0xAC000000, "window overlap clip")
         assert_contains(rwin["outside"], 0xAC000000, 0xB8000000, "post-window Kernel tail")
         print("[PASS] 8. Strict clipping outside [WindowBase, WindowBase + WindowSize)")
+
+        # 9. Native 16 KiB 32 MiB HeadPrefix window placement on sheng 12 GiB map + DarwinBoot.c invariants
+        w16 = json.loads(
+            run_cmd(
+                exe, "window-16k",
+                str(td / "map_12g_gap0.bin"), "48", hex(0x8C0000000), hex(0x16000000), hex(0x240000000),
+            )
+        )
+        assert w16["dyn_size"] == 0x240000000, w16
+        assert w16["addr"] == 0x8C0000000, w16
+        assert w16["usable"] == 0x240000000, w16
+        assert w16["addr"] + w16["dyn_size"] == 0xB00000000, w16
+        db_src = (DARWINBOOT_DIR / "DarwinBoot.c").read_text()
+        assert "#define BLOCK_SIZE   SIZE_32MB" in db_src
+        assert "HeadPrefix = Kernel.Base & (BLOCK_SIZE - 1);" in db_src
+        assert "Args->VirtualBase = Kernel.Base - HeadPrefix;" in db_src
+        assert db_src.count("OutsideBootServices ? SIZE_16KB : SIZE_64KB,") == 2
+        assert db_src.count("OutsideBootServices ? SIZE_16KB : SIZE_1MB,") == 2
+        print("[PASS] 9. 16 KiB 32 MiB HeadPrefix sheng 12 GiB window (0x8C0000000..0xB00000000) & DarwinBoot.c invariants")
 
         print("ALL_DARWINBOOT_RECLAIM_TESTS_PASS")
 
