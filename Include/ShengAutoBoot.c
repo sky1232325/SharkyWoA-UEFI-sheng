@@ -1204,6 +1204,7 @@ STATIC VOID
 ShengWn8030MmioWrite32 (IN VOID *Ctx, IN UINT64 PhysAddr, IN UINT32 Value)
 {
   (VOID)Ctx;
+  __asm__ volatile ("dsb sy" ::: "memory");
   *(volatile UINT32 *)(UINTN)PhysAddr = Value;
   __asm__ volatile ("dsb sy" ::: "memory");
 }
@@ -1701,35 +1702,7 @@ ShengShowDynamicBootMenu (
   }
 
   SharkyInitMenuSpec (SpecPtr, LangEn ? 1U : 0U);
-
-  /* Optional magnetic keyboard cover (Nanosic WN8030 on I2C9 / QUP2 SE1):
-   * Loads runtime firmware from ESP, skips immediately with 0 delay if absent/closed/folded,
-   * and ALWAYS tears down to cold reset at `chosen:` before any OS handoff! */
-  SHENG_WN8030_CTX *Wn8030 = AllocateZeroPool (sizeof (SHENG_WN8030_CTX));
-  if (Wn8030 != NULL) {
-    UINT8       *FwBuf  = NULL;
-    UINT32       FwSize = 0U;
-    CONST CHAR8 *FwPath = "";
-    if (ShengLoadWn8030Firmware (CfgFsHandle, &FwBuf, &FwSize, &FwPath) && FwBuf != NULL) {
-      SHENG_WN8030_OPS WnOps;
-      WnOps.Read32  = ShengWn8030MmioRead32;
-      WnOps.Write32 = ShengWn8030MmioWrite32;
-      WnOps.StallUs = ShengWn8030StallUsCb;
-      WnOps.Ctx     = NULL;
-      int Ok = ShengWn8030Init (Wn8030, &WnOps, FwBuf, FwSize, SHENG_WN8030_DEFAULT_KHZ);
-      FreePool (FwBuf);
-      FwBuf = NULL;
-      DEBUG ((DEBUG_ERROR, "[WN8030] init=%d stage=%d detail=0x%x rom=0x%02x attach=%u hall=%u gpio56=%u fw=%a (%uB)\n",
-              Ok, Wn8030->FailStage, (UINT32)Wn8030->FailDetail, (UINT32)Wn8030->RomId,
-              (UINT32)Wn8030->CoverAttached, (UINT32)Wn8030->HallGated, (UINT32)Wn8030->StatusPinLevel,
-              FwPath, FwSize));
-      if (Ok) {
-        SpecPtr->KeyboardReady = 1U;
-      }
-    } else {
-      DEBUG ((DEBUG_ERROR, "[WN8030] firmware not found on ESP; using Volume/Power/USB keys\n"));
-    }
-  }
+  SHENG_WN8030_CTX *Wn8030 = NULL;
 
   ShengFormatClockText (LangEn, SpecPtr->ClockText, sizeof (SpecPtr->ClockText));
   if (Cfg != NULL && Cfg->Title[0] != '\0') {
@@ -1779,7 +1752,7 @@ ShengShowDynamicBootMenu (
 
   for (UINTN Drain = 0; Drain < 16; Drain++) {
     EFI_INPUT_KEY Junk;
-    if (!ShengPollKeyEx (Wn8030, &Junk)) { break; }
+    if (!ShengPollKey (&Junk)) { break; }
   }
 
   SHARKY_FB Fb;
@@ -1864,6 +1837,43 @@ ShengShowDynamicBootMenu (
     Print (L"\r\n  Xiaomi Pad 6S Pro Boot Manager\r\n\r\n");
     for (UINT32 I = 0U; I < ItemCount; I++) {
       Print (L"  %s %a%s\r\n", (I == Selected) ? L">" : L" ", Items[I].Label, (I == DefaultIndex) ? L" [DEFAULT]" : L"");
+    }
+  }
+
+  /* Bring up optional magnetic keyboard cover (Nanosic WN8030 on I2C9 / QUP2 SE1)
+   * AFTER the boot menu is already visible on screen so display presentation is never
+   * blocked by I2C/RPMh bring-up, and ALWAYS tear down to cold reset at `chosen:`! */
+  Wn8030 = AllocateZeroPool (sizeof (SHENG_WN8030_CTX));
+  if (Wn8030 != NULL) {
+    UINT8       *FwBuf  = NULL;
+    UINT32       FwSize = 0U;
+    CONST CHAR8 *FwPath = "";
+    if (ShengLoadWn8030Firmware (CfgFsHandle, &FwBuf, &FwSize, &FwPath) && FwBuf != NULL) {
+      SHENG_WN8030_OPS WnOps;
+      WnOps.Read32  = ShengWn8030MmioRead32;
+      WnOps.Write32 = ShengWn8030MmioWrite32;
+      WnOps.StallUs = ShengWn8030StallUsCb;
+      WnOps.Ctx     = NULL;
+      int Ok = ShengWn8030Init (Wn8030, &WnOps, FwBuf, FwSize, SHENG_WN8030_DEFAULT_KHZ);
+      FreePool (FwBuf);
+      FwBuf = NULL;
+      DEBUG ((DEBUG_ERROR, "[WN8030] init=%d stage=%d detail=0x%x rom=0x%02x attach=%u hall=%u gpio56=%u fw=%a (%uB)\n",
+              Ok, Wn8030->FailStage, (UINT32)Wn8030->FailDetail, (UINT32)Wn8030->RomId,
+              (UINT32)Wn8030->CoverAttached, (UINT32)Wn8030->HallGated, (UINT32)Wn8030->StatusPinLevel,
+              FwPath, FwSize));
+      if (Ok) {
+        for (UINTN Drain = 0; Drain < 16; Drain++) {
+          SHENG_WN8030_KEY JunkWn;
+          if (!ShengWn8030PopKey (Wn8030, &JunkWn)) { break; }
+        }
+        SpecPtr->KeyboardReady = 1U;
+        if (UseGop) {
+          SharkyMenuRenderRich (&Fb, SpecPtr, Selected, DefaultIndex, Countdown ? 1000U : 0U, StatusBuf, StatusCol, LayoutPtr);
+          ShengPresentMenu (Gop, &Fb, DirectPixels, UseBltOnly, NULL);
+        }
+      }
+    } else {
+      DEBUG ((DEBUG_ERROR, "[WN8030] firmware not found on ESP; using Volume/Power/USB keys\n"));
     }
   }
 

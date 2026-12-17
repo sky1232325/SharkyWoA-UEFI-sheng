@@ -55,15 +55,24 @@ typedef struct {
   uint32_t RscIrqEn;
   uint32_t RscIrqSt;
   uint32_t RscTcsCtrl[4];
+  uint32_t RscTcsStatus[4];
   uint32_t RscTcsCmdEn[4];
   uint32_t RscTcsWait[4];
   uint32_t RscTcsMsgId[4];
   uint32_t RscTcsAddr[4];
   uint32_t RscTcsData[4];
+  uint32_t RscTcsCmdStat[4];
   uint32_t RscAddrLog[32];
   uint32_t RscValLog[32];
   uint32_t RscWriteCount;
   int      RscMuteIrq;
+  int      RscTcsBusy;
+  int      RscHangAfterTrigger;
+  int      RscTriggerInFlight[4];
+  uint64_t RscTriggerAtUs[4];
+  uint32_t RscIrqBit2EverSet;      /* MUST stay 0! */
+  uint32_t RscCtrlWritesWhileBusy; /* MUST stay 0! */
+  uint32_t RscEarlyPollOrClear;    /* MUST stay 0! */
 
   /* GCC (0x00100000) */
   uint32_t GccGpll0Mode;
@@ -114,6 +123,7 @@ typedef struct {
   int      BadIdAttempts;  /* Return 0xFF instead of 0xC8 for first N ID probes */
   uint32_t SmmuTouches;    /* MUST stay 0! */
   uint32_t UnalignedCmdDb; /* MUST stay 0! */
+  uint32_t SeClkSelWhileActive; /* MUST stay 0! */
   uint64_t TotalStallUs;
 
   /* WN8030 Boot ROM + Runtime Firmware Model */
@@ -181,6 +191,10 @@ MockHwInit (MOCK_HW *H, uint32_t DrvMajor)
   memset (H, 0, sizeof (*H));
   MockBuildCmdDb (H, 1, 1);
   H->RscDrvId = (DrvMajor << 16) | 0x00000100u;
+  for (uint32_t t = 0u; t < 4u; t++) {
+    H->RscTcsStatus[t]  = 1u;          /* CONTROLLER_IDLE = 1 */
+    H->RscTcsCmdStat[t] = (1u << 16);  /* Sticky CMD_STATUS_COMPL from prior boot/vote */
+  }
 
   /* GCC GPLL0 ready + all QUP2 halts initially CLK_OFF until voted */
   H->GccGpll0Mode  = (1u << 31);
@@ -299,6 +313,38 @@ MockRead32 (void *Ctx, uint64_t Addr)
     if (Off == 0u) { return H->RscDrvId; }
     if (Off == SHENG_WN8030_RSC_TCS_OFFSET) { return H->RscIrqEn; }
     if (Off == SHENG_WN8030_RSC_TCS_OFFSET + 0x04u) { return H->RscIrqSt; }
+    if (Off >= SHENG_WN8030_RSC_TCS_OFFSET) {
+      uint32_t Rel    = Off - SHENG_WN8030_RSC_TCS_OFFSET;
+      uint32_t TcsIdx = Rel / 672u;
+      uint32_t TcsOff = Rel % 672u;
+      if (TcsIdx < 4u) {
+        uint32_t Major  = (H->RscDrvId >> 16) & 0xFFu;
+        uint32_t Status = (Major >= 3u) ? 0x28u : 0x18u;
+        uint32_t CStat  = ((Major >= 3u) ? 0x3Cu : 0x38u) + 4u;
+        if (TcsOff == Status || TcsOff == CStat) {
+          if (H->RscTriggerInFlight[TcsIdx]) {
+            if (H->TotalStallUs < H->RscTriggerAtUs[TcsIdx] + 10ULL) {
+              /* Sampled before 19.2 MHz XO CDC latch window! */
+              H->RscEarlyPollOrClear++;
+            } else {
+              H->RscTriggerInFlight[TcsIdx] = 0;
+              if (H->RscHangAfterTrigger) {
+                H->RscTcsStatus[TcsIdx]  = 0u; /* Hung mid-flight (CONTROLLER_IDLE=0) */
+                H->RscTcsCmdStat[TcsIdx] = 0u;
+              } else {
+                H->RscTcsStatus[TcsIdx]  = 1u;
+                H->RscTcsCmdStat[TcsIdx] = (1u << 16);
+                if (!H->RscMuteIrq) {
+                  H->RscIrqSt |= (1u << TcsIdx);
+                }
+              }
+            }
+          }
+          if (TcsOff == Status) { return H->RscTcsBusy ? 0u : H->RscTcsStatus[TcsIdx]; }
+          return H->RscTcsCmdStat[TcsIdx];
+        }
+      }
+    }
     return 0u;
   }
 
@@ -402,6 +448,9 @@ MockWrite32 (void *Ctx, uint64_t Addr, uint32_t Val)
   if (Addr >= SHENG_WN8030_PA_APPS_RSC && Addr < SHENG_WN8030_PA_APPS_RSC + 0x10000ULL) {
     uint32_t Off = (uint32_t)(Addr - SHENG_WN8030_PA_APPS_RSC);
     if (Off == SHENG_WN8030_RSC_TCS_OFFSET) {
+      if ((Val & (1u << SHENG_WN8030_RSC_TCS_INDEX)) != 0u) {
+        H->RscIrqBit2EverSet++;
+      }
       H->RscIrqEn = Val;
       return;
     }
@@ -421,17 +470,26 @@ MockWrite32 (void *Ctx, uint64_t Addr, uint32_t Val)
     uint32_t CAddr = (Major >= 3u) ? 0x38u : 0x34u;
     uint32_t CData = (Major >= 3u) ? 0x3Cu : 0x38u;
     if (TcsOff == Ctrl) {
+      if (H->RscTriggerInFlight[TcsIdx]) {
+        H->RscEarlyPollOrClear++;
+        H->RscCtrlWritesWhileBusy++;
+      }
+      if (H->RscTcsBusy || (H->RscTcsStatus[TcsIdx] & 1u) == 0u) {
+        H->RscCtrlWritesWhileBusy++;
+      }
       H->RscTcsCtrl[TcsIdx] = Val;
       if ((Val & ((1u << 16) | (1u << 24))) == ((1u << 16) | (1u << 24))) {
         assert (H->RscWriteCount < 32u);
         H->RscAddrLog[H->RscWriteCount] = H->RscTcsAddr[TcsIdx];
         H->RscValLog[H->RscWriteCount]  = H->RscTcsData[TcsIdx];
         H->RscWriteCount++;
-        if (!H->RscMuteIrq) {
-          H->RscIrqSt |= (1u << TcsIdx);
-        }
+        H->RscTriggerInFlight[TcsIdx] = 1;
+        H->RscTriggerAtUs[TcsIdx]     = H->TotalStallUs;
       }
-    } else if (TcsOff == CmdEn) { H->RscTcsCmdEn[TcsIdx] = Val; }
+    } else if (TcsOff == CmdEn) {
+      /* Read-only CMD0_STATUS stays sticky across CmdEn=0 on real SM8550 hardware. */
+      H->RscTcsCmdEn[TcsIdx] = Val;
+    }
     else if (TcsOff == Wait)    { H->RscTcsWait[TcsIdx]  = Val; }
     else if (TcsOff == MsgId)   { H->RscTcsMsgId[TcsIdx] = Val; }
     else if (TcsOff == CAddr)   { H->RscTcsAddr[TcsIdx]  = Val; }
@@ -484,6 +542,10 @@ MockWrite32 (void *Ctx, uint64_t Addr, uint32_t Val)
   if (Addr >= SHENG_WN8030_PA_QUP2_SE1 && Addr < SHENG_WN8030_PA_QUP2_SE1 + 0x1000ULL) {
     assert ((H->GccHaltSe1 & SHENG_WN8030_CBCR_CLK_OFF) == 0u);
     uint32_t Reg = (uint32_t)(Addr - SHENG_WN8030_PA_QUP2_SE1);
+    if ((Reg == SHENG_GENI_CLK_SEL || Reg == SHENG_GENI_FORCE_DEFAULT ||
+         Reg == SHENG_GENI_SER_M_CLK_CFG || Reg == SHENG_GENI_SCL_COUNTERS) && H->SeActive) {
+      H->SeClkSelWhileActive++;
+    }
     if (Reg == SHENG_GENI_M_IRQ_CLEAR) {
       H->SeIrqStatus &= ~Val;
       return;
@@ -823,8 +885,12 @@ TestFullBringupServeAndTeardown (uint32_t DrvMajor, uint32_t Khz)
 {
   MOCK_HW Hw;
   MockHwInit (&Hw, DrvMajor);
-  /* Simulate a stale active GENI transfer left over from warm reboot -> must abort cleanly! */
+  /* Simulate a stale active GENI transfer + stale IRQs + pre-set RSC bit 2 from warm reboot!
+   * Driver MUST cancel GENI before CLK_SEL, clear RSC bit 2 while preserving bit 1, and NEVER set bit 2! */
   Hw.SeActive = 1;
+  Hw.SeReg[SHENG_GENI_M_IRQ_EN / 4u]  = 0xFFFFFFFFu;
+  Hw.SeReg[SHENG_GENI_SE_IRQ_EN / 4u] = SHENG_GENI_SE_M_IRQ_EN;
+  Hw.RscIrqEn = (1u << 1) | (1u << SHENG_WN8030_RSC_TCS_INDEX);
 
   uint8_t *Img = BuildSynthFirmware (82524u, 49756u);
   SHENG_WN8030_CTX Ctx;
@@ -834,6 +900,9 @@ TestFullBringupServeAndTeardown (uint32_t DrvMajor, uint32_t Khz)
   assert (Ctx.Active == 1u && Ctx.FirmwareBooted == 1u && Ctx.RomId == SHENG_WN8030_BOOT_ID);
   assert (Ctx.StatusPinLevel == 1u);
   assert (Hw.SmmuTouches == 0u && Hw.UnalignedCmdDb == 0u);
+  assert (Hw.RscIrqBit2EverSet == 0u && Hw.RscCtrlWritesWhileBusy == 0u && Hw.RscEarlyPollOrClear == 0u);
+  assert (Hw.RscIrqEn == (1u << 1)); /* Bit 2 cleared, bit 1 (ADSP TCS 1) preserved! */
+  assert (Hw.SeClkSelWhileActive == 0u); /* Active GENI transfer cancelled BEFORE CLK_SEL! */
 
   /* Verify RPMh TCS 2 voted ldob12 (1800 mV) + ldob13 (3296 mV) and returned TCS 2 to idle */
   assert (Hw.RscWriteCount == 6u);
@@ -902,8 +971,11 @@ TestFullBringupServeAndTeardown (uint32_t DrvMajor, uint32_t Khz)
   assert (Hw.ControlsReceived == CtrlBefore + 1u && Hw.LastControlCmd == SHENG_WN8030_CMD_KEYBOARD_POWER && Hw.LastControlVal == 1u);
 
   /* Mandatory cold-reset teardown before OS handoff */
+  Hw.RscIrqEn |= (1u << SHENG_WN8030_RSC_TCS_INDEX); /* Inject stale bit 2 -> Shutdown must clear it! */
   ShengWn8030Shutdown (&Ctx);
   assert (Ctx.Active == 0u && Ctx.FirmwareBooted == 0u && Ctx.HwTouched == 0u && Ctx.ClocksEnabled == 0u);
+  assert (Hw.RscIrqBit2EverSet == 0u && (Hw.RscIrqEn & (1u << SHENG_WN8030_RSC_TCS_INDEX)) == 0u);
+  assert (Hw.RscIrqEn == (1u << 1));
   assert (Hw.LastControlCmd == SHENG_WN8030_CMD_KEYBOARD_POWER && Hw.LastControlVal == 0u);
   assert ((Hw.PinIo[SHENG_WN8030_GPIO_RESET] & 2u) == 0u);
   assert ((Hw.PinIo[SHENG_WN8030_GPIO_SLEEP] & 2u) == 0u);
@@ -1006,8 +1078,44 @@ TestFailSafetyAndZeroHang (void)
   ShengWn8030Shutdown (&Ctx);
   assert (Hw.SmmuTouches == 0u);
 
+  /* 4j. Warm-reset non-idle TCS 2 (CONTROLLER_IDLE == 0) -> fails safely without reprogramming Ctrl! */
+  MockHwInit (&Hw, 3u);
+  Hw.RscTcsBusy = 1;
+  Hw.RscIrqEn   = (1u << 1) | (1u << SHENG_WN8030_RSC_TCS_INDEX);
+  assert (ShengWn8030Init (&Ctx, &Ops, Img, 82524u, 1000u) == 0);
+  assert (Ctx.FailStage == ShengWn8030StageRails && Ctx.FailDetail == 0x103);
+  assert (Hw.RscCtrlWritesWhileBusy == 0u && Hw.RscWriteCount == 0u);
+  assert (Hw.RscIrqBit2EverSet == 0u && Hw.RscIrqEn == (1u << 1));
+  assert (Hw.GccQup2Vote == 0u && Hw.TotalStallUs < 20000ULL);
+
+  /* 4k. Invalid APPS RSC DrvMajor (0 or >15) -> fails safely at StageRails 0x102 */
+  MockHwInit (&Hw, 0u);
+  assert (ShengWn8030Init (&Ctx, &Ops, Img, 82524u, 1000u) == 0);
+  assert (Ctx.FailStage == ShengWn8030StageRails && Ctx.FailDetail == 0x102 && Hw.RscWriteCount == 0u);
+
+  /* 4l. Teardown after I2C errors skips KEYBOARD_POWER(0) write to avoid bus stall while clearing RSC bit 2 */
+  MockHwInit (&Hw, 3u);
+  assert (ShengWn8030Init (&Ctx, &Ops, Img, 82524u, 1000u) == 1);
+  uint32_t CtrlCountBefore = Hw.ControlsReceived;
+  Ctx.I2cErrors = 1u;
+  Hw.RscIrqEn = (1u << 1) | (1u << SHENG_WN8030_RSC_TCS_INDEX);
+  ShengWn8030Shutdown (&Ctx);
+  assert (Hw.ControlsReceived == CtrlCountBefore);
+  assert (Hw.RscIrqBit2EverSet == 0u && Hw.RscIrqEn == (1u << 1));
+  assert ((Hw.PinIo[SHENG_WN8030_GPIO_RESET] & 2u) == 0u && (Hw.PinIo[SHENG_WN8030_GPIO_SLEEP] & 2u) == 0u);
+
+  /* 4m. Post-trigger hung TCS (Status drops to 0 after trigger) -> fails StageRails 0x103 without slamming Ctrl=0! */
+  MockHwInit (&Hw, 3u);
+  Hw.RscHangAfterTrigger = 1;
+  Hw.RscIrqEn = (1u << 1);
+  assert (ShengWn8030Init (&Ctx, &Ops, Img, 82524u, 1000u) == 0);
+  assert (Ctx.FailStage == ShengWn8030StageRails && Ctx.FailDetail == 0x103);
+  assert (Hw.RscWriteCount == 1u);
+  assert (Hw.RscCtrlWritesWhileBusy == 0u && Hw.RscEarlyPollOrClear == 0u && Hw.RscIrqBit2EverSet == 0u);
+  assert (Hw.RscIrqEn == (1u << 1) && Hw.GccQup2Vote == 0u && Hw.TotalStallUs < 10000ULL);
+
   free (Img);
-  printf ("[PASS] 4. All fail-safe/timeout/NACK/hung-bus/hall/warm-retry/stuck-IRQ scenarios (0 SMMU touches)\n");
+  printf ("[PASS] 4. All fail-safe/timeout/NACK/hung-bus/hall/warm-retry/stuck-IRQ/RSC-busy/RSC-CDC-hang/GENI-order scenarios (0 SMMU touches)\n");
 }
 
 static void

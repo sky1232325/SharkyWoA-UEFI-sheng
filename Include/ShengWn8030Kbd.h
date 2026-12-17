@@ -251,6 +251,7 @@ typedef struct {
   wn8030_u8        Active;         /* 1 when controller booted & serving in menu */
   wn8030_u8        FirmwareBooted; /* 1 after WN8030_ROM_BOOT succeeded */
   wn8030_u8        HwTouched;      /* 1 once any pin/rail/clock/bus state was modified */
+  wn8030_u8        RscTouched;     /* 1 once APPS RSC DRV2 was validated/used */
   wn8030_u8        ClocksEnabled;  /* 1 once QUP2 clocks are confirmed running */
   wn8030_u8        CoverAttached;  /* 1 after Wn8030Attach(1) or keyboard input observed */
   wn8030_u8        HallGated;      /* 1 while lid closed (171==0) or tablet folded (172==0) */
@@ -807,8 +808,12 @@ ShengWn8030CmdDbFindAddr (
   return 0;
 }
 
-/* Sends one active-only RPMh write via APPS RSC DRV2 TCS 2 (matching QcomRpmh.c & KeyboardProbe.cpp). */
-static inline void
+/* Sends one active-only RPMh write via APPS RSC DRV2 TCS 2 (matching QcomRpmh.c,
+ * KeyboardProbe.cpp, and CpuFreqProbe.cpp:580-595).
+ * NEVER enables RSC_DRV_IRQ_ENABLE bit 2 (macOS AdspProbe SPI 5 handler only services
+ * TCS 1, so leaving bit 2 set causes an unhandled level-IRQ storm on CPU 0).
+ * Returns 1 on success, 0 if TCS 2 stayed busy (non-idle) across a warm reset. */
+static inline int
 ShengWn8030RpmhSendOne (
   const SHENG_WN8030_CTX *Ctx,
   wn8030_u32              DrvMajor,
@@ -821,19 +826,34 @@ ShengWn8030RpmhSendOne (
   const wn8030_u32 TcsBit   = 1u << TcsIdx;
   const wn8030_u32 TcsBase  = 672u * TcsIdx;
 
-  const wn8030_u32 IrqSt  = 0x04u;
   const wn8030_u32 IrqClr = 0x08u;
   const wn8030_u32 Wait   = (DrvMajor >= 3u) ? 0x20u : 0x10u;
   const wn8030_u32 Ctrl   = (DrvMajor >= 3u) ? 0x24u : 0x14u;
+  const wn8030_u32 Status = (DrvMajor >= 3u) ? 0x28u : 0x18u;
   const wn8030_u32 CmdEn  = (DrvMajor >= 3u) ? 0x2Cu : 0x1Cu;
   const wn8030_u32 MsgId  = (DrvMajor >= 3u) ? 0x34u : 0x30u;
   const wn8030_u32 CAddr  = (DrvMajor >= 3u) ? 0x38u : 0x34u;
   const wn8030_u32 CData  = (DrvMajor >= 3u) ? 0x3Cu : 0x38u;
+  const wn8030_u32 CStat  = CData + 4u; /* CMD0_STATUS: BIT(16) = CMD_STATUS_COMPL */
 
-  /* Preserve existing IRQ_ENABLE bits while ensuring TCS 2 status visibility. */
+  /* Explicitly keep RSC_DRV_IRQ_ENABLE bit 2 cleared (never leak SPI 5 bit 2 to macOS). */
   wn8030_u32 IrqEn = ShengWn8030Rd32 (Ctx, TcsBlock);
-  if ((IrqEn & TcsBit) == 0u) {
-    ShengWn8030Wr32 (Ctx, TcsBlock, IrqEn | TcsBit);
+  if ((IrqEn & TcsBit) != 0u) {
+    ShengWn8030Wr32 (Ctx, TcsBlock, IrqEn & ~TcsBit);
+  }
+
+  /* Wait bounded (up to 5 ms) for TCS 2 CONTROLLER_IDLE (bit 0) before programming.
+   * Refuses safely instead of overwriting an in-flight TCS left across a warm reset. */
+  int Idle = 0;
+  for (wn8030_u32 t = 0u; t < 500u; t++) {
+    if ((ShengWn8030Rd32 (Ctx, TcsBlock + TcsBase + Status) & 1u) != 0u) {
+      Idle = 1;
+      break;
+    }
+    ShengWn8030StallUs (Ctx, 10u);
+  }
+  if (!Idle) {
+    return 0;
   }
 
   ShengWn8030Wr32 (Ctx, TcsBlock + TcsBase + Ctrl,  0u);
@@ -844,19 +864,39 @@ ShengWn8030RpmhSendOne (
   ShengWn8030Wr32 (Ctx, TcsBlock + TcsBase + Wait,  1u);
   ShengWn8030Wr32 (Ctx, TcsBlock + TcsBase + CmdEn, 1u);
   ShengWn8030Wr32 (Ctx, TcsBlock + TcsBase + Ctrl,  (1u << 16));
+  ShengWn8030StallUs (Ctx, 2u);
   ShengWn8030Wr32 (Ctx, TcsBlock + TcsBase + Ctrl,  (1u << 16) | (1u << 24));
 
-  /* Bounded wait up to 2 ms (matches KeyboardProbe.cpp IOSleep(2)) with early exit on IRQ_STATUS. */
+  /* Mandatory post-trigger settle (~384 cycles of 19.2 MHz XO clock) so RSC latches
+   * AMC_MODE_TRIGGER across the CDC boundary before we sample Status / CMD0_STATUS
+   * (read-only CMD0_STATUS retains BIT(16) from the prior vote until trigger latches). */
+  ShengWn8030StallUs (Ctx, 20u);
+
+  /* Bounded wait up to 2 ms: confirm via CONTROLLER_IDLE (bit 0) + CMD_STATUS_COMPL (bit 16),
+   * matching CpuFreqProbe.cpp:584-595 without ever enabling RSC_DRV_IRQ_ENABLE bit 2. */
+  int Done = 0;
   for (wn8030_u32 t = 0u; t < 200u; t++) {
-    if ((ShengWn8030Rd32 (Ctx, TcsBlock + IrqSt) & TcsBit) != 0u) {
+    if ((ShengWn8030Rd32 (Ctx, TcsBlock + TcsBase + Status) & 1u) != 0u &&
+        (ShengWn8030Rd32 (Ctx, TcsBlock + TcsBase + CStat) & (1u << 16)) != 0u) {
+      Done = 1;
       break;
     }
     ShengWn8030StallUs (Ctx, 10u);
   }
 
-  ShengWn8030Wr32 (Ctx, TcsBlock + IrqClr,          TcsBit);
+  ShengWn8030Wr32 (Ctx, TcsBlock + IrqClr, TcsBit);
+  if (!Done) {
+    /* Only clear Ctrl/CmdEn if controller returned to IDLE; never slam a still-busy TCS! */
+    if ((ShengWn8030Rd32 (Ctx, TcsBlock + TcsBase + Status) & 1u) != 0u) {
+      ShengWn8030Wr32 (Ctx, TcsBlock + TcsBase + Ctrl,  0u);
+      ShengWn8030Wr32 (Ctx, TcsBlock + TcsBase + CmdEn, 0u);
+    }
+    return 0;
+  }
+
   ShengWn8030Wr32 (Ctx, TcsBlock + TcsBase + Ctrl,  0u);
   ShengWn8030Wr32 (Ctx, TcsBlock + TcsBase + CmdEn, 0u);
+  return 1;
 }
 
 static inline int
@@ -876,14 +916,24 @@ ShengWn8030SetupRails (SHENG_WN8030_CTX *Ctx)
   }
 
   wn8030_u32 DrvMajor = (ShengWn8030Rd32 (Ctx, SHENG_WN8030_PA_APPS_RSC) >> 16) & 0xFFu;
-  /* Mode 7 (HPM), voltage in mV, enable = 1 (exact order from KeyboardProbe.cpp:318-322). */
-  ShengWn8030RpmhSendOne (Ctx, DrvMajor, Addr12 + 8u, 7u);
-  ShengWn8030RpmhSendOne (Ctx, DrvMajor, Addr12,      SHENG_WN8030_RAIL_LDOB12_MV);
-  ShengWn8030RpmhSendOne (Ctx, DrvMajor, Addr12 + 4u, 1u);
+  if (DrvMajor == 0u || DrvMajor > 15u) {
+    Ctx->FailStage  = ShengWn8030StageRails;
+    Ctx->FailDetail = 0x102;
+    return 0;
+  }
+  Ctx->RscTouched = 1u;
 
-  ShengWn8030RpmhSendOne (Ctx, DrvMajor, Addr13 + 8u, 7u);
-  ShengWn8030RpmhSendOne (Ctx, DrvMajor, Addr13,      SHENG_WN8030_RAIL_LDOB13_MV);
-  ShengWn8030RpmhSendOne (Ctx, DrvMajor, Addr13 + 4u, 1u);
+  /* Mode 7 (HPM), voltage in mV, enable = 1 (exact order from KeyboardProbe.cpp:318-322). */
+  if (!ShengWn8030RpmhSendOne (Ctx, DrvMajor, Addr12 + 8u, 7u) ||
+      !ShengWn8030RpmhSendOne (Ctx, DrvMajor, Addr12,      SHENG_WN8030_RAIL_LDOB12_MV) ||
+      !ShengWn8030RpmhSendOne (Ctx, DrvMajor, Addr12 + 4u, 1u) ||
+      !ShengWn8030RpmhSendOne (Ctx, DrvMajor, Addr13 + 8u, 7u) ||
+      !ShengWn8030RpmhSendOne (Ctx, DrvMajor, Addr13,      SHENG_WN8030_RAIL_LDOB13_MV) ||
+      !ShengWn8030RpmhSendOne (Ctx, DrvMajor, Addr13 + 4u, 1u)) {
+    Ctx->FailStage  = ShengWn8030StageRails;
+    Ctx->FailDetail = 0x103;
+    return 0;
+  }
   return 1;
 }
 
@@ -951,6 +1001,8 @@ ShengWn8030SetupClocks (SHENG_WN8030_CTX *Ctx)
       }
     }
     if (Running) {
+      /* Brief post-vote settle so HW_CTL branches finish ungating before QUP2 SE1 MMIO. */
+      ShengWn8030StallUs (Ctx, 50u);
       Ctx->ClocksEnabled = 1u;
       return 1;
     }
@@ -1036,6 +1088,22 @@ ShengWn8030SetupBus (SHENG_WN8030_CTX *Ctx)
     return 0;
   }
 
+  /* Quiesce any stale warm-reset transfer & mask SPI 583 BEFORE changing clocks/pin defaults. */
+  ShengWn8030Wr32 (Ctx, Se + SHENG_GENI_M_IRQ_EN, 0u);
+  ShengWn8030Wr32 (Ctx, Se + SHENG_GENI_SE_IRQ_EN,
+                   ShengWn8030Rd32 (Ctx, Se + SHENG_GENI_SE_IRQ_EN) & ~SHENG_GENI_SE_M_IRQ_EN);
+  ShengWn8030Wr32 (Ctx, Se + SHENG_GENI_TX_WATERMARK, 0u);
+  ShengWn8030Wr32 (Ctx, Se + SHENG_GENI_RX_WATERMARK, 0u);
+  ShengWn8030Wr32 (Ctx, Se + SHENG_GENI_M_IRQ_CLEAR, 0xFFFFFFFFu);
+  if ((ShengWn8030Rd32 (Ctx, Se + SHENG_GENI_STATUS) & 1u) != 0u) {
+    ShengGeniCancelAbort (Ctx);
+    if ((ShengWn8030Rd32 (Ctx, Se + SHENG_GENI_STATUS) & 1u) != 0u) {
+      Ctx->FailStage  = ShengWn8030StageBus;
+      Ctx->FailDetail = 0x301;
+      return 0;
+    }
+  }
+
   /* Discover 19.2 MHz DFS performance level on GCC_QUPV3_WRAP2_S1_CLK_SRC (0x1E148). */
   wn8030_u32 Level = 0xFFu;
   for (wn8030_u32 l = 0u; l < SHENG_WN8030_DFS_LEVELS; l++) {
@@ -1077,20 +1145,6 @@ ShengWn8030SetupBus (SHENG_WN8030_CTX *Ctx)
     Ctx->FailStage  = ShengWn8030StageBus;
     Ctx->FailDetail = 0x300;
     return 0;
-  }
-
-  /* Quiesce any stale transfer & keep SPI 583 masked while UEFI polls M_IRQ_STATUS directly. */
-  ShengWn8030Wr32 (Ctx, Se + SHENG_GENI_M_IRQ_EN, 0u);
-  ShengWn8030Wr32 (Ctx, Se + SHENG_GENI_SE_IRQ_EN,
-                   ShengWn8030Rd32 (Ctx, Se + SHENG_GENI_SE_IRQ_EN) & ~SHENG_GENI_SE_M_IRQ_EN);
-  ShengWn8030Wr32 (Ctx, Se + SHENG_GENI_TX_WATERMARK, 0u);
-  if ((ShengWn8030Rd32 (Ctx, Se + SHENG_GENI_STATUS) & 1u) != 0u) {
-    ShengGeniCancelAbort (Ctx);
-    if ((ShengWn8030Rd32 (Ctx, Se + SHENG_GENI_STATUS) & 1u) != 0u) {
-      Ctx->FailStage  = ShengWn8030StageBus;
-      Ctx->FailDetail = 0x301;
-      return 0;
-    }
   }
 
   /* Pure FIFO mode, 8-bit words, 4 bytes per FIFO word, little-endian on the wire. */
@@ -1343,9 +1397,22 @@ ShengWn8030Shutdown (SHENG_WN8030_CTX *Ctx)
     return;
   }
   if (Ctx->HwTouched && Ctx->Ops.Read32 != 0 && Ctx->Ops.Write32 != 0 && Ctx->Ops.StallUs != 0) {
-    if (Ctx->FirmwareBooted && Ctx->ClocksEnabled) {
-      /* Best-effort cover power-down notification before board MCU cold reset. */
+    if (Ctx->FirmwareBooted && Ctx->ClocksEnabled && Ctx->I2cErrors == 0u) {
+      /* Best-effort cover power-down notification before board MCU cold reset
+       * (skipped if I2C errors already tripped so teardown never stalls on a wedged bus). */
       (void)ShengWn8030SendControl (Ctx, SHENG_WN8030_CMD_KEYBOARD_POWER, 0u);
+    }
+
+    /* Guarantee RSC_DRV_IRQ_ENABLE bit 2 (TCS 2) is cleared before OS handoff so macOS
+     * AdspProbe (SPI 5 -> TCS 1 only) + CpuFreqProbe (TCS 2) never hit a level-IRQ storm. */
+    if (Ctx->RscTouched) {
+      const wn8030_u64 TcsBlock = SHENG_WN8030_PA_APPS_RSC + (wn8030_u64)SHENG_WN8030_RSC_TCS_OFFSET;
+      const wn8030_u32 TcsBit   = 1u << SHENG_WN8030_RSC_TCS_INDEX;
+      wn8030_u32 IrqEn = ShengWn8030Rd32 (Ctx, TcsBlock);
+      if ((IrqEn & TcsBit) != 0u) {
+        ShengWn8030Wr32 (Ctx, TcsBlock, IrqEn & ~TcsBit);
+      }
+      ShengWn8030Wr32 (Ctx, TcsBlock + 0x08u, TcsBit);
     }
 
     /* Hold WN8030 in cold reset + sleep low so macOS KeyboardProbe & Windows NANO8030
@@ -1388,6 +1455,7 @@ ShengWn8030Shutdown (SHENG_WN8030_CTX *Ctx)
   Ctx->Active         = 0u;
   Ctx->FirmwareBooted = 0u;
   Ctx->HwTouched      = 0u;
+  Ctx->RscTouched     = 0u;
   Ctx->ClocksEnabled  = 0u;
   Ctx->CoverAttached  = 0u;
   Ctx->QueueHead      = 0u;
