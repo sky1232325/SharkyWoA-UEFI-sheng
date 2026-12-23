@@ -1029,6 +1029,7 @@ typedef struct {
   UINT64  Win11Bytes;
   UINT64  UserdataBytes;
   BOOLEAN UserdataHasMacOsRoot;
+  UINT64  MacOsPartBytes;        // size of a dedicated "macos" partition (macOS + HyperOS dual boot), 0 if none
 } SHENG_HW_TELEMETRY;
 
 STATIC BOOLEAN
@@ -1127,6 +1128,9 @@ ShengDetectHwTelemetry (OUT SHENG_HW_TELEMETRY *Out)
               UINT64 Bytes = (F - S + 1ULL) * (UINT64)SHARKY_GPT_SECTOR_SIZE;
               if (ShengGptNameEqAscii (E + 56U, "win11")) {
                 Out->Win11Bytes = Bytes;
+              } else if (ShengGptNameEqAscii (E + 56U, "macos")) {
+                /* Dedicated macOS partition (macOS + HyperOS dual boot): ShengUfs prefers it over "userdata". */
+                Out->MacOsPartBytes = Bytes;
               } else if (ShengGptNameEqAscii (E + 56U, "userdata")) {
                 Out->UserdataBytes = Bytes;
                 /* Probe first 4K sector of userdata for UniXNU macOS root manifest ("SHNGROOT") */
@@ -2514,7 +2518,9 @@ ShengTryBootFromAllFs (VOID)
                   } else {
                     SharkyCopyLabel (MIt->Label, sizeof (MIt->Label), "macOS 27.3");
                   }
-                  UINT32 UdGib = ShengBytesToGiBRounded (Hw.UserdataBytes);
+                  /* Dedicated "macos" partition when present, otherwise the userdata macOS lives in. */
+                  UINT32 UdGib = ShengBytesToGiBRounded (
+                                   (Hw.MacOsPartBytes > 0ULL) ? Hw.MacOsPartBytes : Hw.UserdataBytes);
                   if (UdGib > 0U) {
                     if (Cfg.Lang == SHARKY_LANG_EN) {
                       AsciiSPrint (MIt->Subtitle, sizeof (MIt->Subtitle), "Apple Silicon · %u GB APFS", UdGib);
@@ -2627,7 +2633,10 @@ ShengTryBootFromAllFs (VOID)
   }
 
   /* Suppress dead Android/HyperOS card when userdata holds macOS SHNGROOT or
-   * when macOS is installed on a standalone non-dualboot boot_a (never touch slot_b). */
+   * when macOS is installed on a standalone non-dualboot boot_a (never touch slot_b).
+   * macOS + HyperOS dual boot: macOS lives on its dedicated "macos" partition (SHNGROOT there),
+   * userdata stays HyperOS's, and boot_a is the single-slot composite (HyperOS kernel +
+   * BootShim.Dualboot + UEFI), so AndroidDec == SharkySwitchWarmDualboot and both cards stay. */
   if (Hw.UserdataHasMacOsRoot || (HasMacOs && AndroidDec != SharkySwitchWarmDualboot)) {
     HasAndroid = FALSE;
   }
