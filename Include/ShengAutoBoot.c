@@ -2628,7 +2628,7 @@ ShengTryBootFromAllFs (VOID)
 
   /* Suppress dead Android/HyperOS card when userdata holds macOS SHNGROOT or
    * when macOS is installed on a standalone non-dualboot boot_a (never touch slot_b). */
-  if (Hw.UserdataHasMacOsRoot || (HasMacOs && AndroidDec != SharkySwitchWarmDualboot)) {
+  if (AndroidDec == SharkySwitchNoAction) { /* triple-os: keep HyperOS card even when userdata holds macOS root */
     HasAndroid = FALSE;
   }
 
